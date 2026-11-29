@@ -267,6 +267,18 @@ def phase_of(plan, n):
     raise MachineError("plan has no phase %d (phases: 1..%d)" % (n, len(plan["phases"])))
 
 
+def _declare_files(phase, files, reason, rules, root):
+    """Put `files` in the phase's expected files with their test mirrors (`rules`, from the config)
+    and recompute the allowed roots from the whole list."""
+    known = {f["path"] for f in phase["expected_files"]}
+    for path in files:
+        if path not in known:
+            phase["expected_files"].append({"action": "MODIFY", "path": path, "evidence": "amendment: %s" % reason})
+            known.add(path)
+    phase["expected_files"] = add_test_mirrors(phase["expected_files"], rules, root)
+    phase["allowed_edit_roots"] = compute_roots([f["path"] for f in phase["expected_files"]])
+
+
 def amend(plan, n, reason, files, checks, runner, config):
     """Widen a phase; `checks` is a list of (command, failure) the machine runs before the
     plan changes, so a check that times out or does zero work leaves the plan untouched.
@@ -274,26 +286,27 @@ def amend(plan, n, reason, files, checks, runner, config):
     rules = required_mirror_rules(config)
     phase = phase_of(plan, n)
     entries, notes = _run_checks(runner, checks, n, "orchestrator")
-    known = {f["path"] for f in phase["expected_files"]}
-    for path in files:
-        if path not in known:
-            phase["expected_files"].append({"action": "MODIFY", "path": path, "evidence": "amendment: %s" % reason})
-    phase["expected_files"] = add_test_mirrors(phase["expected_files"], rules, config.root)
+    _declare_files(phase, files, reason, rules, config.root)
     phase["acceptance_checks"] += entries
-    phase["allowed_edit_roots"] = compute_roots([f["path"] for f in phase["expected_files"]])
     phase["amendments"].append({"at": utc_now(), "reason": reason, "files": list(files), "checks": [c for c, _ in checks]})
     return phase, notes
 
 
-def amend_decisions(plan, n, reason, decisions):
-    """Append mid-task design decisions verbatim to the plan's constraints and record them on phase n.
-    A text the plan already holds is refused before anything changes."""
+def amend_decisions(plan, n, reason, decisions, files, no_files, config):
+    """Append mid-task design decisions verbatim to the plan's constraints and record them on phase n,
+    together with the declaration of the files they make the phase touch (`files`, widened exactly as
+    `amend` widens) or the reason none are touched (`no_files`). A text the plan already holds is
+    refused before anything changes."""
+    rules = required_mirror_rules(config) if files else []
     phase = phase_of(plan, n)
     for index, decision in enumerate(decisions):
         if decision in plan["constraints"] or decision in decisions[:index]:
             raise MachineError("decision %r is already a constraint of the plan -- amend with a decision the plan does not hold" % decision)
     plan["constraints"] += list(decisions)
-    phase["amendments"].append({"at": utc_now(), "reason": reason, "files": [], "checks": [], "decisions": list(decisions)})
+    if files:
+        _declare_files(phase, files, reason, rules, config.root)
+    phase["amendments"].append({"at": utc_now(), "reason": reason, "files": list(files), "checks": [], "decisions": list(decisions),
+                                "no_files": no_files})
     return phase
 
 

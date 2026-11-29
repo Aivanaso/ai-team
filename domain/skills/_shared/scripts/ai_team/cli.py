@@ -130,18 +130,27 @@ def cmd_design_amend(args):
         raise MachineError("task %s has no design to amend -- `ai-team design attach <path>` records it" % task["task"])
     if not task.get("plan"):
         raise MachineError("task %s has no plan -- `ai-team plan generate` first; before the plan, edit the design file itself" % task["task"])
+    files = [path.strip() for path in args.file or []]
+    no_files = args.no_files.strip() if args.no_files is not None else None
+    if bool(files) == (no_files is not None):
+        raise MachineError("design amend takes exactly one of `--file <path>` (one flag per file the decision makes the phase touch) "
+                           "or `--no-files \"<why>\"` (the decision touches no file)")
+    if any(not path for path in files) or (no_files is not None and (not no_files or "\n" in no_files)):
+        raise MachineError("`--file` takes a path and `--no-files` takes one non-empty line saying why no file changes")
     decisions = [text.strip() for text in args.decision]
     if any(not text or "\n" in text for text in decisions):
         raise MachineError("each --decision must be one non-empty line of text -- pass `--decision \"<one line>\"`, one flag per decision")
     machine_phase = Machine(store).phase(task, args.phase)
     plan = load_plan(store.abs(task["plan"]))
-    phase = amend_decisions(plan, args.phase, args.reason, decisions)
+    phase = amend_decisions(plan, args.phase, args.reason, decisions, files, no_files, load_config(store.root))
     append_decisions(store.abs(task["design"]), decisions)
     write_text(store.abs(task["plan"]), render_plan(plan))
-    machine_phase["amendments"].append({"at": phase["amendments"][-1]["at"], "reason": args.reason, "decisions": decisions})
+    machine_phase["amendments"].append({"at": phase["amendments"][-1]["at"], "reason": args.reason, "decisions": decisions,
+                                         "files": files, "no_files": no_files})
     store.save(task)
-    print("design %s amended with %d decision%s for phase %d (re-run `ai-team phase extract %d`)" % (
-        task["design"], len(decisions), "" if len(decisions) == 1 else "s", args.phase, args.phase))
+    print("design %s amended with %d decision%s for phase %d, %s (re-run `ai-team phase extract %d`)" % (
+        task["design"], len(decisions), "" if len(decisions) == 1 else "s", args.phase,
+        "%d file%s declared" % (len(files), "" if len(files) == 1 else "s") if files else "no files: " + no_files, args.phase))
     return 0
 
 
@@ -427,6 +436,8 @@ def build_parser():
     p.add_argument("--phase", type=int, required=True)
     p.add_argument("--reason", required=True)
     p.add_argument("--decision", action="append", required=True, help="the decision text, one line; repeatable")
+    p.add_argument("--file", action="append", help="a file the decision makes the phase touch (widens expected files and roots like `plan amend --file`); repeatable")
+    p.add_argument("--no-files", help="why the decision makes the phase touch no file; exactly one of --file or --no-files is required")
     p.set_defaults(func=cmd_design_amend)
     p = design.add_parser("approve", help="flip a design to approved (after the user's yes)")
     p.add_argument("path")
