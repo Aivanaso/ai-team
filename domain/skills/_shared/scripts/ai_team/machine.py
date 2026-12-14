@@ -2,13 +2,15 @@
 orchestrator; what must always happen lives here (design note §8, §10, §13, §14).
 """
 
+import hashlib
 import os
 import subprocess
 import unicodedata
 
 from ai_team import debt, engram, worktree
+from ai_team.calibration import DEFAULT_TIMEOUT_S, calibrate_by_running, expected_exit
 from ai_team.design import load_design, set_frontmatter
-from ai_team.plan import load_plan, load_scope_report, phase_of
+from ai_team.plan import load_plan, load_scope_report, phase_of, printable_line
 from ai_team.receipt import closed_of, derived_verdict, findings_of, validate_report
 from ai_team.store import MachineError, utc_now
 
@@ -28,6 +30,7 @@ AGENT_KINDS = {
     "organic-reviewer": ("reviewer",),
     "organic-retro": ("retro",),
 }
+_UNSET = object()
 CARDS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "cards")
 
 
@@ -56,6 +59,26 @@ def printable_word(text):
         out.append(shown)
         size += len(shown)
     return "".join(out)
+
+
+def ticket_by(ticket):
+    """Who works under an implementer ticket: `orchestrator` or `agent`. A ticket without the field
+    (written before the route existed) reads as the agent's, wherever it is read."""
+    return "orchestrator" if ticket.get("by") == "orchestrator" else "agent"
+
+
+def _orchestrators(ticket):
+    return ticket["kind"] == "implementer" and ticket_by(ticket) == "orchestrator"
+
+
+def check_line(check):
+    """One recorded check result as one printed line: the command, the exit it expected, the exit it gave
+    (RED when they differ) and the digest. Command and digest come from the plan and from process output,
+    so both print through `printable_line`: one line, non-printable characters escaped, nothing cut (the
+    verdict of a long command sits at its end)."""
+    code, expected = check["exit_code"], check["expected_exit"]
+    return "check `%s`: expected exit %d, exit %d%s -- %s" % (
+        printable_line(check["command"]), expected, code, " (RED)" if code != expected else "", printable_line(check["digest"]))
 
 
 def _int_field(name, value):
@@ -276,9 +299,11 @@ class Machine:
         if missing:
             raise MachineError("acquire %s refused:\n  - %s" % (kind, "\n  - ".join(missing)))
         attempt = None
+        issue_tree = None
         if kind == "implementer":
             phase = self.phase(task, phase_n)
-            self._record_baseline(phase)
+            issue_tree = worktree.fingerprint(self.store.root)
+            self._record_baseline(phase, issue_tree)
             phase["attempts"] += 1
             phase["status"] = "implementing"
             attempt = phase["attempts"]
@@ -304,18 +329,21 @@ class Machine:
             "deferred": [],
             "tree": None,
         }
+        if kind == "implementer":
+            ticket["issue_tree"] = issue_tree  # the tree the attempt started from: an orchestrator's `infra-death` is compared with it
         task["tickets"].append(ticket)
         self.store.save(task)
         return ticket
 
-    def _record_baseline(self, phase):
+    def _record_baseline(self, phase, tree=_UNSET):
         """The phase's baseline is the tree at its first `phase extract` or first `acquire
         implementer`, whichever comes first, and is written once: a phase past its first attempt
         or one that already holds a baseline keeps what it has. A tree git cannot fingerprint
         leaves the phase without one. Returns whether a baseline was written (the caller saves)."""
         if phase.get("baseline") or phase["attempts"] > 0:
             return False
-        tree = worktree.fingerprint(self.store.root)
+        if tree is _UNSET:
+            tree = worktree.fingerprint(self.store.root)
         if tree is None:
             return False
         phase["baseline"] = tree
@@ -358,6 +386,9 @@ class Machine:
             raise MachineError("phase %d has no expected files, so a changed path has nothing to be compared with -- declare them: "
                                "`ai-team plan amend --phase %d --file <path> --reason \"<why>\"`" % (n, n))
         if tree is None:
+            if strict:
+                raise MachineError("git cannot fingerprint the working tree, so the changed paths cannot be compared -- make every file "
+                                   "readable (`git -C %s add -A -n` names the one that fails), then run the verb again" % worktree.shell_quote(self.store.root))
             return [], [], ["tree not compared: git cannot fingerprint the working tree"]
         baseline = phase.get("baseline")
         if not baseline:
@@ -410,11 +441,30 @@ class Machine:
                                                            printable_word(amendment.get("reason", "")), declared))
         return lines
 
+    def lens_check_lines(self, task, ticket):
+        """The lines `acquire` prints under a lens ticket when the attempt under review was the orchestrator's: the
+        checks the machine ran at its settle, as recorded, and the path of its implementation note. An
+        agent's attempt prints nothing. Never raises."""
+        phase = self.phase(task, ticket["phase"])
+        impl = self._latest(self.tickets(task, "implementer", phase["n"], phase["attempts"], settled=True))
+        if impl is None or not _orchestrators(impl):
+            return []
+        lines = ["the attempt under review is the orchestrator's (ticket %s): the machine's recorded results of the phase's checks, and its note:" % impl["id"]]
+        try:
+            lines += [check_line(c) for c in impl.get("checks") or []]
+        except (KeyError, TypeError):
+            lines.append("recorded checks unreadable: read the ticket's `checks` in the task JSON")
+        if not impl.get("checks"):
+            lines.append("no check results are recorded on it")
+        lines.append("implementation note: %s (sha256 %s)" % (worktree.display(impl.get("report") or "none"), impl.get("report_sha256") or "none"))
+        return lines
+
     def outside_lines(self, task, phase_n, outside):
         """The lines that word the paths `phase_changes` found outside the expected files: a path that
         equals an expected entry only after normalization gets the remedy that works (rename the file to
-        the declared spelling; a declaration is stored in NFC and cannot cover it), every other path the
-        `plan amend` line that declares it. Same words whichever route reads them."""
+        the declared spelling), as does any name that is not in NFC (rename it to its NFC spelling) -- a
+        declaration is stored in NFC and cannot cover either; every other path gets the `plan amend` line
+        that declares it. Same words whichever route reads them."""
         expected = self._expected_paths(task, phase_n)
         twins = {path: worktree.spelling_twin(expected, path) for path in outside}
         lines = []
@@ -423,7 +473,10 @@ class Machine:
                 lines.append("changed under another spelling: %s equals the expected entry %s only after normalization -- rename the "
                              "file to the declared spelling (declarations are stored in NFC, so no declaration can cover it)"
                              % (worktree.display(path), worktree.display(twins[path])))
-        plain = [path for path in outside if twins[path] is None]
+            elif not worktree.is_nfc(path):
+                lines.append("changed under a name that is not in NFC: %s -- rename the file to its NFC spelling %s (declarations are "
+                             "stored in NFC, so no declaration can cover it)" % (worktree.display(path), worktree.display(worktree.normalize(path))))
+        plain = [path for path in outside if twins[path] is None and worktree.is_nfc(path)]
         if plain:
             lines.append("changed outside the expected files: %s -- declare what belongs to the phase with "
                          "`ai-team plan amend --phase %d --file <path> --reason \"<why>\"`"
@@ -477,33 +530,56 @@ class Machine:
         return "attempt %d: full pass -- no earlier %s report exists for this phase (%s); inject prior_report: none" % (attempt, kind, why)
 
     def settle(self, task, ticket_id, outcome, model=None, tokens=None, tool_uses=None,
-               duration_s=None, report=None, defer=()):
+               duration_s=None, report=None, defer=(), check_timeout_s=DEFAULT_TIMEOUT_S):
         ticket = self.ticket(task, ticket_id)
         if ticket["settled_at"] is not None:
             raise MachineError("ticket %s was already settled at %s" % (ticket_id, ticket["settled_at"]))
         if outcome not in OUTCOMES:
             raise MachineError("--outcome must be one of %s (got %r)" % (", ".join(OUTCOMES), outcome), 2)
+        kind = ticket["kind"]
+        orchestrated = _orchestrators(ticket)
+        if orchestrated:
+            self._refuse_figures(ticket, tokens, tool_uses, duration_s)
         if outcome != "infra-death":
             if not model:
                 raise MachineError("--model is required (the harness reports it)", 2)
-            tokens, tool_uses, duration_s = _figures(tokens, tool_uses, duration_s)
-        kind = ticket["kind"]
+            if not orchestrated:
+                tokens, tool_uses, duration_s = _figures(tokens, tool_uses, duration_s)
         data = None
         notes = []
         report_rel = None
+        report_sha256 = None
         if report:
             report_rel = self.store.rel(report)
+            if orchestrated:
+                self._check_note_path(task, ticket, report_rel)
             if not self.store.contained(report_rel) or not os.path.isfile(self.store.abs(report_rel)):
                 raise MachineError("--report %s must be an existing file inside the project" % report_rel)
+            if orchestrated:
+                report_sha256 = self._note_digest(ticket, report_rel)
+        elif orchestrated and outcome != "infra-death":
+            raise MachineError(
+                "an orchestrator ticket settled %s needs its implementation note (decisions taken, scenarios not demonstrated, risks, and "
+                "the reason of an outcome other than ok): write it at %s and pass `--report %s`"
+                % (outcome, self._note_path(task, ticket), self._note_path(task, ticket)))
         elif kind in LENS_KINDS + ("scout-scope",) and outcome in GOOD:
             raise MachineError("a %s ticket settled %s needs --report <path.md>" % (kind, outcome))
+        if orchestrated and outcome == "infra-death":
+            notes += self._refuse_moved_tree(task, ticket)
+        checks = None
+        if orchestrated and outcome in GOOD:
+            checks = self._run_checks(task, ticket["phase"], check_timeout_s)  # before the fingerprint: a check may write files
         tree = None
         if kind == "implementer" or kind in LENS_KINDS:
             tree = worktree.fingerprint(self.store.root)
+        if orchestrated and tree is None:
+            raise self._unfingerprintable(ticket)
         if kind in LENS_KINDS:
             self._tree_unchanged_since_implementer(task, ticket, tree)
-        if kind == "implementer":
+        if kind == "implementer" and not orchestrated:
             notes += self._agent_settle_notes(task, ticket, outcome, tree)
+        if orchestrated and outcome in GOOD:
+            notes += self._orchestrator_settle_gate(task, ticket, outcome, tree, checks)
         if kind in LENS_KINDS and report_rel:
             code, out, err, data = validate_report(self.store.abs(report_rel), self.store.root)
             if code != 0:
@@ -535,6 +611,10 @@ class Machine:
             "settled_at": utc_now(), "outcome": outcome, "model": model, "tokens": tokens,
             "tool_uses": tool_uses, "duration_s": duration_s, "report": report_rel, "tree": tree,
         })
+        if orchestrated:
+            ticket["report_sha256"] = report_sha256
+            if checks is not None:
+                ticket["checks"] = checks
         if defer:
             if not ticket["findings"]:
                 raise MachineError("--defer needs a lens ticket with a validated receipt")
@@ -560,10 +640,123 @@ class Machine:
         self.store.save(task)
         return ticket, notes
 
+    @staticmethod
+    def _refuse_figures(ticket, tokens, tool_uses, duration_s):
+        """An orchestrator ticket holds no harness figures: the machine records the times it observes."""
+        given = [flag for (_, flag), value in zip(FIGURE_FLAGS, (tokens, tool_uses, duration_s)) if value is not None]
+        if given:
+            raise MachineError("ticket %s is the orchestrator's: it holds no harness figures, so %s is refused -- settle it without "
+                               "--tokens --tool-uses --duration (the machine records when it was issued and settled)"
+                               % (ticket["id"], " ".join(given)), 2)
+
+    @staticmethod
+    def _note_path(task, ticket):
+        return ".ai-team/implementations/%s-phase-%d-attempt-%d.md" % (task["task"], ticket["phase"], ticket["attempt"])
+
+    def _check_note_path(self, task, ticket, report_rel):
+        """The implementation note is the attempt's own: exactly its path, never an earlier attempt's or another file."""
+        expected = self._note_path(task, ticket)
+        if report_rel != expected:
+            raise MachineError("--report %s is not this attempt's implementation note -- the note of ticket %s (phase %d attempt %d) is "
+                               "exactly `%s`: write it there and pass `--report %s`"
+                               % (worktree.display(report_rel), ticket["id"], ticket["phase"], ticket["attempt"], expected, expected))
+
+    def _note_digest(self, ticket, report_rel):
+        path = self.store.abs(report_rel)
+        if os.path.islink(path):
+            raise MachineError("the implementation note %s is a symbolic link -- write it as a regular file at that path" % report_rel)
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+
+    def _refuse_moved_tree(self, task, ticket):
+        """`infra-death` says the session died with nothing to show: an orchestrator ticket whose tree moved
+        since its issue left work, so it settles `blocked` with a note and counts as an attempt. A ticket
+        that recorded no tree at issue cannot tell, so it is refused the same way: the attempt and its
+        authorship stay on record."""
+        issued = ticket.get("issue_tree")
+        note = self._note_path(task, ticket)
+        if not issued:
+            raise MachineError(
+                "ticket %s is the orchestrator's and holds no tree of its issue (git could not fingerprint the tree when it was issued), so "
+                "whether the session that died left work cannot be told and `infra-death` is refused: settle it `blocked` with its note "
+                "(write %s, then `ai-team settle %s --outcome blocked --model <m> --report %s`); a blocked attempt counts as an attempt"
+                % (ticket["id"], note, ticket["id"], note))
+        now = worktree.fingerprint(self.store.root)
+        if now is None:
+            raise self._unfingerprintable(ticket)
+        if now == issued:
+            return []
+        changed = worktree.changed_between(self.store.root, issued, now)
+        raise MachineError(
+            "ticket %s is the orchestrator's and the working tree moved since it was issued (%s) -- the session that died left work, "
+            "so `infra-death` is refused: settle it `blocked` with its note (write %s, then `ai-team settle %s --outcome blocked "
+            "--model <m> --report %s`); a blocked attempt counts as an attempt"
+            % (ticket["id"], worktree.describe(changed) if changed else "paths unknown", note, ticket["id"], note))
+
+    def _unfingerprintable(self, ticket):
+        """An orchestrator ticket never settles over a tree nobody compared: git cannot fingerprint it, so the settle
+        is refused whatever its outcome, naming the cause git reports and the command that repairs it."""
+        root, command = self.store.root, "ai-team settle %s ..." % ticket["id"]
+        quoted = worktree.shell_quote(root)
+        env = dict(os.environ, LC_ALL="C")
+
+        def git(*args):
+            return subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, errors="replace", check=False, env=env)
+        if git("rev-parse", "--git-dir").returncode != 0:
+            why = "the project is not a git repository -- run `git -C %s init` and make its first commit" % quoted
+        elif git("rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode != 0:
+            why = "the repository has no commit (git cannot read HEAD) -- make its first commit: `git -C %s add -A && git -C %s commit -m <message>`" % (quoted, quoted)
+        else:
+            dry = git("add", "-A", "-n")
+            lines = [line for line in (dry.stderr or "").splitlines() if line.strip()]
+            reported = printable_word(lines[0]) if lines else "no reason"
+            why = "git reports: %s -- make every file readable (`git -C %s add -A -n` shows what fails)" % (reported, quoted)
+        return MachineError("ticket %s is the orchestrator's and git cannot fingerprint the working tree, so nothing can be compared and the settle "
+                            "is refused (the ticket stays open): %s; then run `%s` again" % (ticket["id"], why, command))
+
+    def _run_checks(self, task, phase_n, timeout_s):
+        """The machine runs every acceptance check of the phase and returns what each did: the command, the
+        exit it expected, the exit it gave and the digest of its output. A timeout or a zero-work green
+        refuses (calibration.py names the check and, for a timeout, `--check-timeout`)."""
+        try:
+            checks = phase_of(load_plan(self.store.abs(task["plan"])), phase_n)["acceptance_checks"]
+        except (MachineError, KeyError, TypeError) as exc:
+            raise MachineError("the plan cannot be loaded, so the acceptance checks of phase %d cannot be run: %s" % (phase_n, exc))
+        if not checks:
+            raise MachineError("phase %d declares no acceptance check, so the machine has nothing to run -- record one: "
+                               "`ai-team plan amend --phase %d --reason \"...\" --check \"<cmd>\" --failure \"<how it fails>\"`" % (phase_n, phase_n))
+        results = []
+        for check in checks:
+            expect = check.get("expect")
+            if expected_exit(expect) is None:
+                raise MachineError("check `%s` of phase %d carries no `exit N` expectation (%r), so its result cannot be judged -- "
+                                   "re-record it with `ai-team plan amend --check`" % (printable_line(check.get("command")), phase_n, expect))
+            ran = calibrate_by_running(check["command"], None, self.store.root, timeout_s, expect=expect)
+            results.append({"command": check["command"], "expected_exit": expected_exit(expect),
+                            "exit_code": ran["calibration"]["exit_code"], "digest": ran["calibration"]["digest"]})
+        return results
+
+    def _orchestrator_settle_gate(self, task, ticket, outcome, tree, checks):
+        """What stands between an orchestrator's `ok` or `warning` and the settle: the file comparison
+        against the phase baseline, failing closed (S5), the paths the phase changed outside its expected
+        files, and, at `ok`, any check that missed its expected exit. Raises with every reason at once;
+        returns the lines to print when it settles."""
+        phase = self.phase(task, ticket["phase"])
+        _, outside, notes = self.phase_changes(task, phase, tree, strict=True)
+        reasons = self.outside_lines(task, ticket["phase"], outside) if outside else []
+        red = [c for c in checks if c["exit_code"] != c["expected_exit"]]
+        if outcome == "ok":
+            reasons += ["%s -- fix it, or settle `warning` to keep the red check on the ticket" % check_line(c) for c in red]
+        if reasons:
+            raise MachineError("settle %s refused, the ticket stays open:\n  - %s" % (ticket["id"], "\n  - ".join(reasons)))
+        return notes + [check_line(c) for c in checks]
+
     def figures(self, task, ticket_id, tokens=None, tool_uses=None, duration_s=None):
         """Records or replaces the three figures of a settled ticket, also when the task is done;
         every other field of the ticket stays as it was."""
         ticket = self.ticket(task, ticket_id)
+        if _orchestrators(ticket):
+            raise MachineError("ticket %s is the orchestrator's: it holds no harness figures, so there is nothing to record on it" % ticket_id, 2)
         if ticket["settled_at"] is None:
             raise MachineError("ticket %s is still open -- `ai-team settle %s --outcome <...> --model <m>` closes it; "
                                "figures are recorded on a settled ticket" % (ticket_id, ticket_id), 2)
@@ -596,6 +789,13 @@ class Machine:
         impl = self._latest(self.tickets(task, "implementer", phase_n, phase["attempts"], settled=True))
         if impl is None:
             raise MachineError("tier is decided from the candidate's diff -- settle the implementer ticket of phase %d first" % phase_n)
+        if tier == 0 and word is None:
+            authored = self._authored(task, phase_n)
+            if authored:
+                raise MachineError(
+                    "phase %d has an attempt by the orchestrator (ticket %s) -- that work is always reviewed, so tier 0 is refused: declare "
+                    "tier 1 (or 2). When the user asked to turn the review off, pass their words: "
+                    "`ai-team tier --phase %d 0 --reason \"...\" --word \"<the user's words>\"`" % (phase_n, authored[0]["id"], phase_n))
         if phase["status"] == "committed" and phase["tier"] is not None and tier < phase["tier"]:
             raise MachineError(
                 "phase %d is committed at tier %d -- a committed phase's tier is never lowered (tier %d would "
@@ -614,10 +814,18 @@ class Machine:
         phase["tier_reason"] = reason.strip()
         if tier != 0:
             phase.pop("tier_word", None)
+            phase.pop("tier_word_after", None)
         elif word is not None:
             phase["tier_word"] = word
+            phase["tier_word_after"] = len(task["tickets"])  # the word covers the tickets issued so far, not a later one
         self.store.save(task)
         return phase
+
+    def _authored(self, task, phase_n):
+        """The orchestrator's implementer tickets of the phase that count as authorship: any attempt, issued, except
+        an `infra-death` one -- that settle is refused when the tree moved, so one that settled left no work. The
+        `tier` verb and `commit-check` read this one set."""
+        return [t for t in self.tickets(task, "implementer", phase_n) if _orchestrators(t) and t["outcome"] != "infra-death"]
 
     def _tier_is_final(self, task, phase):
         """What makes the phase's tier final: the lens ticket already issued, or the attempt the
@@ -803,6 +1011,8 @@ class Machine:
         elif impl["outcome"] not in GOOD:
             reasons.append("implementer attempt %d settled %s" % (phase["attempts"], impl["outcome"]))
         elif compare_tree:
+            reasons += self._note_reasons(task, phase, impl)
+            reasons += self._review_off_reasons(task, phase)
             reasons += self._tree_reasons(task, phase, impl, notes)
         if phase["tier"] is None:
             reasons.append("tier not declared -- `ai-team tier --phase %d <0|1|2> --reason \"...\"`" % phase_n)
@@ -814,6 +1024,42 @@ class Machine:
             if phase["tier"] == 2:
                 reasons += self._lens_gate(task, "security-audit", phase)
         return (not reasons), reasons
+
+    def _review_off_reasons(self, task, phase):
+        """D10 at the commit point: a phase that holds tier 0 and has an orchestrator-authored attempt is committed only
+        when the user's review-off word was given after that attempt's ticket was issued. A word stored while
+        every attempt was the agent's (`tier_word_after` below the ticket's number) does not cover it."""
+        if phase["tier"] != 0:
+            return []
+        covered = phase.get("tier_word_after") if phase.get("tier_word") else 0
+        covered = covered if isinstance(covered, int) and not isinstance(covered, bool) else 0
+        bare = [t for t in self._authored(task, phase["n"]) if int(t["id"][1:]) > covered]
+        if not bare:
+            return []
+        return ["phase %d holds tier 0 but ticket %s is an attempt by the orchestrator, and that work is always reviewed -- declare the "
+                "tier: `ai-team tier --phase %d 1 --reason \"...\"` (or 2); when the user asked to turn the review off after it, pass "
+                "their words: `ai-team tier --phase %d 0 --reason \"...\" --word \"<the user's words>\"`"
+                % (phase["n"], bare[0]["id"], phase["n"], phase["n"])]
+
+    def _note_reasons(self, task, phase, impl):
+        """An orchestrator's attempt is committed with the implementation note it settled: the note's
+        SHA-256 recorded at settle must still be the file's."""
+        if not _orchestrators(impl):
+            return []
+        note, recorded = impl.get("report"), impl.get("report_sha256")
+        if not note or not recorded:
+            return ["ticket %s records no implementation note digest -- open the next attempt (`ai-team acquire implementer --phase %d`)"
+                    % (impl["id"], phase["n"])]
+        try:
+            with open(self.store.abs(note), "rb") as handle:
+                live = hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            live = None
+        if live == recorded:
+            return []
+        return ["the implementation note %s of ticket %s %s -- restore it to what was settled, or open the next attempt "
+                "(`ai-team acquire implementer --phase %d`)"
+                % (note, impl["id"], "is gone" if live is None else "changed after the settle", phase["n"])]
 
     def _tree_reasons(self, task, phase, impl, notes):
         """A phase is committed on the tree that was settled: the paths it can affect -- its expected
@@ -925,13 +1171,14 @@ class Machine:
         return balance
 
     def figureless(self, task):
-        """One line per settled ticket that holds no figures (an infra-death ticket never has any),
+        """One line per settled ticket that holds no figures (an infra-death ticket never has any, and an
+        orchestrator's ticket has none to record),
         naming the verb that supplies them and the task it writes to (ticket ids restart in every task)."""
         return [
             "ticket %s (%s) holds no figures: `ai-team figures %s --task %s --tokens <n> --tool-uses <n> --duration <s>`"
             % (t["id"], t["kind"], t["id"], task["task"])
             for t in task["tickets"]
-            if t["settled_at"] is not None and t["outcome"] != "infra-death"
+            if t["settled_at"] is not None and t["outcome"] != "infra-death" and not _orchestrators(t)
             and any(t.get(key) is None for key, _ in FIGURE_FLAGS)
         ]
 

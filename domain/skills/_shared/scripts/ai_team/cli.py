@@ -51,7 +51,8 @@ def _task(store, task_id=None, allow_done=False):
     return task
 
 
-PHASE_CARRIED_KEYS = ("baseline", "tier_word")
+MAX_CHECK_TIMEOUT_S = 86400  # a day: a larger value overflows the time type `subprocess` converts it to
+PHASE_CARRIED_KEYS = ("baseline", "tier_word", "tier_word_after")
 
 
 def _sync_phases(task, plan):
@@ -318,7 +319,7 @@ def cmd_acquire(args):
     if hint:
         print(hint)
     if ticket["kind"] in LENS_KINDS:
-        for scope_line in machine.lens_scope_lines(task, ticket):
+        for scope_line in machine.lens_scope_lines(task, ticket) + machine.lens_check_lines(task, ticket):
             print(scope_line)
     print("settle with: ai-team settle %s --outcome <ok|warning|needs_input|blocked|failed|infra-death> --model <m> [--tokens <n> --tool-uses <n> --duration <s>]%s"
           % (ticket["id"], " --report <path.md>" if ticket["kind"] in ("reviewer", "security-audit", "scout-scope", "scout-map") else ""))
@@ -328,9 +329,13 @@ def cmd_acquire(args):
 def cmd_settle(args):
     store = Store(_root(args))
     task = _task(store, args.task, allow_done=True)
+    if not 1 <= args.check_timeout <= MAX_CHECK_TIMEOUT_S:
+        raise MachineError("--check-timeout takes 1 to %d seconds per check (got %d) -- pass `--check-timeout 600`, or leave it out for the default"
+                           % (MAX_CHECK_TIMEOUT_S, args.check_timeout), 2)
     ticket, notes = Machine(store).settle(
         task, args.ticket, args.outcome, model=args.model, tokens=args.tokens, tool_uses=args.tool_uses,
         duration_s=args.duration, report=args.report, defer=[d for d in (args.defer or "").split(",") if d],
+        check_timeout_s=args.check_timeout,
     )
     line = "ticket %s settled: %s" % (ticket["id"], ticket["outcome"])
     if ticket["verdict"]:
@@ -511,7 +516,7 @@ def build_parser():
     p.add_argument("--task")
     p.set_defaults(func=cmd_acquire)
 
-    p = sub.add_parser("settle", help="close a ticket; the harness figures come with it or later with `figures`")
+    p = sub.add_parser("settle", help="close a ticket; the harness figures come with it or later with `figures` (an orchestrator's ticket holds none)")
     p.add_argument("ticket")
     p.add_argument("--outcome", required=True)
     p.add_argument("--model")
@@ -520,6 +525,8 @@ def build_parser():
     p.add_argument("--duration", type=int)
     p.add_argument("--report")
     p.add_argument("--defer", help="comma-separated finding ids to park in tech-debt.md")
+    p.add_argument("--check-timeout", type=int, default=DEFAULT_TIMEOUT_S,
+                   help="seconds per acceptance check the machine runs when it settles an orchestrator's ticket (default %d)" % DEFAULT_TIMEOUT_S)
     p.add_argument("--task")
     p.set_defaults(func=cmd_settle)
 

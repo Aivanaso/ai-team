@@ -1481,5 +1481,650 @@ class TierOnlyRises(ProjectCase):
         self.assertEqual(self.task()["phases"][0]["tier"], 1)
 
 
+class OrchestratorSettle(ProjectCase):
+    """The settle of an implementer ticket whose `by` is `orchestrator` (D5, D6, D7, D8, D10, S3, S5, S7, D25,
+    D35). No verb issues such a ticket yet: a test issues an ordinary one and writes `by` into the task JSON, as
+    the machine will. A ticket without `by` reads as the agent's, so every other test of this file is that case."""
+
+    SETTLE = ("--outcome", "ok", "--model", "opus")
+
+    def begin(self, check="true", failure="never green when the shell is broken"):
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", check, "--failure", failure)
+
+    def write_task(self, task):
+        with open(os.path.join(self.root, ".ai-team", "tasks", "%s.json" % task["task"]), "w") as handle:
+            json.dump(task, handle)
+
+    def acquire(self, by="orchestrator"):
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        ticket_id = out.split()[1]
+        task = self.task()
+        if by is None:
+            task["tickets"][-1].pop("by", None)
+        else:
+            task["tickets"][-1]["by"] = by
+        self.write_task(task)
+        return ticket_id
+
+    def note_path(self, ticket_id):
+        ticket = self.ticket_by_id(ticket_id)
+        return ".ai-team/implementations/%s-phase-%d-attempt-%d.md" % (self.task()["task"], ticket["phase"], ticket["attempt"])
+
+    def note(self, ticket_id, text="decisions: none\nscenarios not demonstrated: none\nrisks: none\n"):
+        return self.write(self.note_path(ticket_id), text)
+
+    def settle(self, ticket_id, *args, expect=0, note=True):
+        extra = list(args) if args else list(self.SETTLE)
+        if note and "--report" not in extra:
+            extra += ["--report", self.note(ticket_id)]
+        return self.ai("settle", ticket_id, *extra, expect=expect)
+
+    def lens_settled(self, tier=1):
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        ticket = out.split()[1]
+        report = self.write(".ai-team/reviews/%s.md" % ticket, receipt_block(full_receipt(tier=tier)))
+        self.ai("settle", ticket, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1",
+                "--report", report)
+        return ticket
+
+    # --- what a settled orchestrator ticket holds ------------------------------------
+    def test_acquire_records_the_tree_at_issue_on_an_implementer_ticket(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.assertEqual(self.ticket_by_id(ticket_id)["issue_tree"], self.task()["phases"][0]["baseline"])
+
+    def test_an_ok_settle_stores_null_figures_the_check_results_and_the_note_digest(self):
+        import hashlib
+        self.begin()
+        ticket_id = self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        _, out, _ = self.settle(ticket_id)
+        ticket = self.ticket_by_id(ticket_id)
+        self.assertEqual((ticket["outcome"], ticket["model"], ticket["by"]), ("ok", "opus", "orchestrator"))
+        self.assertEqual((ticket["tokens"], ticket["tool_uses"], ticket["duration_s"]), (None, None, None))
+        self.assertEqual(ticket["checks"], [{"command": "true", "expected_exit": 0, "exit_code": 0, "digest": "(no output)"}])
+        self.assertEqual(ticket["report"], self.note_path(ticket_id))
+        with open(os.path.join(self.root, self.note_path(ticket_id)), "rb") as handle:
+            self.assertEqual(ticket["report_sha256"], hashlib.sha256(handle.read()).hexdigest())
+        self.assertTrue(ticket["tree"])
+        self.assertIn("check `true`", out)
+
+    def test_a_ticket_without_by_and_a_ticket_by_the_agent_settle_as_today(self):
+        for by in (None, "agent"):
+            with self.subTest(by=by):
+                self.ai("new", "demo-%s" % by, "--kind", "bounded")
+                self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", "true", "--failure", "never green when the shell is broken")
+                ticket_id = self.acquire(by=by)
+                self.ai("settle", ticket_id, "--outcome", "ok", "--model", "sonnet", "--tokens", "5", "--tool-uses", "1", "--duration", "2")
+                ticket = self.ticket_by_id(ticket_id)
+                self.assertEqual((ticket["tokens"], ticket["tool_uses"], ticket["duration_s"]), (5, 1, 2))
+                self.assertNotIn("checks", ticket)
+                self.ai("figures", ticket_id, "--tokens", "9", "--tool-uses", "3", "--duration", "4")
+                self.ai("tier", "0", "--phase", "1", "--reason", "docs")
+                self.ai("phase", "done", "1", "--commit", self.head)
+                self.ai("close")
+
+    # --- D5: no harness figures ------------------------------------------------------
+    def test_each_figure_flag_is_refused_on_the_ticket_and_the_ticket_stays_open(self):
+        self.begin()
+        ticket_id = self.acquire()
+        for flag in ("--tokens", "--tool-uses", "--duration"):
+            _, _, err = self.settle(ticket_id, *self.SETTLE, flag, "5", expect=2)
+            self.assertIn(flag, err)
+            self.assertIn("orchestrator", err)
+            self.assertIn("no harness figures", err)
+        _, _, err = self.settle(ticket_id, *self.SETTLE, "--tokens", "1", "--tool-uses", "1", "--duration", "1", expect=2)
+        self.assertIn("no harness figures", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+
+    def test_figures_on_an_orchestrator_ticket_is_refused(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.settle(ticket_id)
+        _, _, err = self.ai("figures", ticket_id, "--tokens", "9", "--tool-uses", "1", "--duration", "4", expect=2)
+        self.assertIn("orchestrator", err)
+        self.assertIn("no harness figures", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["tokens"])
+
+    def test_the_model_stays_required(self):
+        self.begin()
+        ticket_id = self.acquire()
+        _, _, err = self.settle(ticket_id, "--outcome", "ok", "--report", self.note(ticket_id), expect=2)
+        self.assertIn("--model", err)
+
+    # --- D6, S7: the implementation note ---------------------------------------------
+    def test_every_outcome_but_infra_death_needs_the_note(self):
+        self.begin()
+        ticket_id = self.acquire()
+        for outcome in ("ok", "warning", "blocked", "failed", "needs_input"):
+            _, _, err = self.ai("settle", ticket_id, "--outcome", outcome, "--model", "opus", expect=1)
+            self.assertIn("--report", err)
+            self.assertIn(self.note_path(ticket_id), err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+
+    def test_the_note_is_exactly_this_attempts_own_path(self):
+        self.begin()
+        first = self.acquire()
+        self.settle(first, "--outcome", "blocked", "--model", "opus", "--report", self.note(first))
+        second = self.acquire()
+        stale = self.note_path(first)
+        other = self.write(".ai-team/implementations/elsewhere.md", "note\n")
+        outside = self.write("src/note.md", "note\n")
+        for wrong in (stale, other, outside):
+            _, _, err = self.settle(second, "--outcome", "blocked", "--model", "opus", "--report", wrong, expect=1)
+            self.assertIn(self.note_path(second), err)
+        link = os.path.join(self.root, self.note_path(second))
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        os.symlink(os.path.join(self.root, "README.md"), link)
+        _, _, err = self.settle(second, "--outcome", "blocked", "--model", "opus", "--report", self.note_path(second), expect=1)
+        self.assertIn("symbolic link", err)
+        self.assertIsNone(self.ticket_by_id(second)["settled_at"])
+
+    def test_a_note_edited_after_the_settle_makes_commit_check_refuse_naming_the_ticket(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.settle(ticket_id)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        self.lens_settled()
+        self.ai("commit-check", "--phase", "1")
+        self.write(self.note_path(ticket_id), "decisions: rewritten after the settle\n")
+        code, out, _ = self.ai("commit-check", "--phase", "1", expect=1)
+        self.assertIn(ticket_id, out)
+        self.assertIn("note", out)
+        self.ai("phase", "done", "1", "--commit", self.head, expect=1)
+        self.write(self.note_path(ticket_id), "decisions: none\nscenarios not demonstrated: none\nrisks: none\n")
+        self.ai("commit-check", "--phase", "1")
+
+    def test_status_does_not_read_the_note(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.settle(ticket_id)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        self.lens_settled()
+        self.write(self.note_path(ticket_id), "rewritten\n")
+        _, out, _ = self.ai("status")
+        self.assertIn("Card: commit", out)
+
+    # --- D7, S3, S5, D35: the paths the phase changed --------------------------------
+    def test_a_changed_file_outside_the_expected_files_refuses_ok_until_it_is_declared(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        self.write("src/extra.py", "x = 1\n")
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("src/extra.py", err)
+        self.assertNotIn("src/app.py", err)
+        self.assertIn('ai-team plan amend --phase 1 --file <path> --reason "<why>"', err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        self.ai("plan", "amend", "--phase", "1", "--reason", "the helper belongs to the phase", "--file", "src/extra.py")
+        self.settle(ticket_id)
+        self.assertEqual(self.ticket_by_id(ticket_id)["outcome"], "ok")
+
+    def test_warning_refuses_an_outside_path_too_and_blocked_compares_nothing(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write("src/extra.py", "x = 1\n")
+        _, _, err = self.settle(ticket_id, "--outcome", "warning", "--model", "opus", expect=1)
+        self.assertIn("src/extra.py", err)
+        self.settle(ticket_id, "--outcome", "blocked", "--model", "opus")
+        self.assertEqual(self.ticket_by_id(ticket_id)["outcome"], "blocked")
+
+    def test_attempt_one_blocked_with_an_unplanned_file_makes_attempt_two_refuse_it(self):
+        self.begin()
+        first = self.acquire()
+        self.write("src/extra.py", "x = 1\n")
+        self.settle(first, "--outcome", "blocked", "--model", "opus")
+        second = self.acquire()
+        _, _, err = self.settle(second, expect=1)
+        self.assertIn("src/extra.py", err)
+
+    def test_a_check_that_writes_a_file_names_it_as_changed_outside_the_expected_files(self):
+        writer = "python3 -c 'import time; open(\"src/gen_%d.py\" % time.time_ns(), \"w\").write(\"x\")'"
+        self.begin(check=writer, failure="never fails: it writes a file")
+        ticket_id = self.acquire()
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("changed outside the expected files", err)
+        self.assertIn("src/gen_", err)
+
+    def test_a_new_file_whose_name_is_not_nfc_refuses_with_the_rename_remedy(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write("src/cafe\u0301.py", "x = 1\n")
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("rename the file to its NFC spelling", err)
+        self.assertIn("$'src/cafe\\xcc\\x81.py'", err)
+        self.assertNotIn("plan amend", err)
+        self.assertNotIn("cafe\u0301", err)
+
+    def test_an_nfc_twin_of_an_expected_entry_refuses_with_the_declared_spelling_remedy(self):
+        self.begin()
+        self.ai("plan", "amend", "--phase", "1", "--reason", "an accented file", "--file", "src/caf\u00e9.txt")
+        ticket_id = self.acquire()
+        self.write("src/cafe\u0301.txt", "decomposed\n")
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("rename the file to the declared spelling", err)
+        self.assertNotIn("plan amend", err)
+
+    def test_an_unreadable_baseline_a_missing_plan_and_a_phase_without_files_refuse_naming_what_is_missing(self):
+        self.begin()
+        ticket_id = self.acquire()
+        task = self.task()
+        task["phases"][0]["baseline"] = "0" * 40
+        self.write_task(task)
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("baseline", err)
+        self.assertIn("cannot be read", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        task["phases"][0]["baseline"] = self.ticket_by_id(ticket_id)["issue_tree"]
+        self.write_task(task)
+        plan_path = self.task()["plan"]
+        text = self.read(plan_path)
+        plan = self.plan()
+        plan["phases"][0]["expected_files"] = []
+        self.write(plan_path, "# plan\n\n```json\n%s\n```\n" % json.dumps(plan))
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("no expected files", err)
+        os.remove(os.path.join(self.root, plan_path))
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("plan cannot be loaded", err)
+        self.write(plan_path, text)
+        self.settle(ticket_id)
+
+    def test_a_phase_without_a_baseline_settles_and_says_so(self):
+        self.begin()
+        ticket_id = self.acquire()
+        task = self.task()
+        del task["phases"][0]["baseline"]
+        self.write_task(task)
+        self.write("src/extra.py", "x = 1\n")
+        _, out, _ = self.settle(ticket_id)
+        self.assertIn("no baseline recorded for phase 1: changed paths not listed", out)
+        self.assertEqual(self.ticket_by_id(ticket_id)["outcome"], "ok")
+
+    def test_a_tree_git_cannot_fingerprint_refuses_an_orchestrator_settle_and_an_agent_settle_says_so(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write(".git/HEAD", "ref: refs/heads/gone\n")
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("cannot fingerprint", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        self.settle(ticket_id, "--outcome", "blocked", "--model", "opus", expect=1)
+
+    def test_an_agent_ticket_with_a_null_tree_has_commit_check_repeat_the_line(self):
+        self.begin()
+        ticket_id = self.acquire(by="agent")
+        self.write(".git/HEAD", "ref: refs/heads/gone\n")
+        self.ai("settle", ticket_id, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.assertIsNone(self.ticket_by_id(ticket_id)["tree"])
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("commit-check", "--phase", "1", expect=1)
+        self.assertIn("tree not compared", out)
+
+    # --- D8: the machine runs the checks ---------------------------------------------
+    def test_a_red_check_refuses_ok_naming_it_and_warning_records_it(self):
+        self.begin(check="test -f .ai-team/green.flag", failure="red until the flag exists")
+        ticket_id = self.acquire()
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("test -f .ai-team/green.flag", err)
+        self.assertIn("exit 1", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        _, out, _ = self.settle(ticket_id, "--outcome", "warning", "--model", "opus")
+        ticket = self.ticket_by_id(ticket_id)
+        self.assertEqual((ticket["outcome"], ticket["checks"][0]["exit_code"], ticket["checks"][0]["expected_exit"]), ("warning", 1, 0))
+        self.assertIn("RED", out)
+
+    def test_a_green_check_is_recorded_once_it_turns_green(self):
+        self.begin(check="test -f .ai-team/green.flag", failure="red until the flag exists")
+        ticket_id = self.acquire()
+        self.settle(ticket_id, expect=1)
+        self.write(".ai-team/green.flag", "")
+        self.settle(ticket_id)
+        self.assertEqual(self.ticket_by_id(ticket_id)["checks"][0]["exit_code"], 0)
+
+    def test_a_check_that_exceeds_its_timeout_refuses_naming_the_flag(self):
+        slow = "test -f .ai-team/slow.flag && python3 -c 'import time; time.sleep(8)' || true"
+        self.begin(check=slow, failure="never red: it ends in true")
+        ticket_id = self.acquire()
+        self.write(".ai-team/slow.flag", "")
+        _, _, err = self.settle(ticket_id, *self.SETTLE, "--check-timeout", "1", expect=1)
+        self.assertIn("--check-timeout", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+
+    def test_a_check_that_now_does_no_work_refuses_naming_it(self):
+        zero = "test -f .ai-team/zero.flag && echo 'No tests found' || true"
+        self.begin(check=zero, failure="never red: it ends in true")
+        ticket_id = self.acquire()
+        self.write(".ai-team/zero.flag", "")
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("zero-work", err)
+        self.assertIn(zero, err)
+
+    def test_blocked_failed_and_needs_input_run_no_check(self):
+        self.begin(check="test -f .ai-team/green.flag", failure="red until the flag exists")
+        ticket_id = self.acquire()
+        self.settle(ticket_id, "--outcome", "blocked", "--model", "opus")
+        ticket = self.ticket_by_id(ticket_id)
+        self.assertEqual((ticket["outcome"], ticket.get("checks")), ("blocked", None))
+
+    # --- S3: infra-death -------------------------------------------------------------
+    def test_infra_death_with_a_moved_tree_is_refused_naming_blocked_with_a_note(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        _, _, err = self.ai("settle", ticket_id, "--outcome", "infra-death", expect=1)
+        self.assertIn("blocked", err)
+        self.assertIn("src/app.py", err)
+        self.assertIn(self.note_path(ticket_id), err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        self.settle(ticket_id, "--outcome", "blocked", "--model", "opus")
+        self.assertEqual(self.task()["phases"][0]["attempts"], 1)
+
+    def test_infra_death_with_an_unmoved_tree_settles_and_is_not_an_attempt(self):
+        self.begin()
+        ticket_id = self.acquire()
+        _, out, _ = self.ai("settle", ticket_id, "--outcome", "infra-death")
+        self.assertIn("does not count as an attempt", out)
+        self.assertEqual(self.task()["phases"][0]["attempts"], 0)
+
+    def test_infra_death_of_the_agent_is_never_refused_for_a_moved_tree(self):
+        self.begin()
+        ticket_id = self.acquire(by="agent")
+        self.write("src/app.py", "VALUE = 2\n")
+        self.ai("settle", ticket_id, "--outcome", "infra-death")
+
+    # --- D10: always reviewed --------------------------------------------------------
+    def test_tier_zero_is_refused_after_an_orchestrator_ticket_naming_tier_one(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.settle(ticket_id)
+        _, _, err = self.ai("tier", "0", "--phase", "1", "--reason", "docs only", expect=1)
+        self.assertIn("tier 1", err)
+        self.assertIn("--word", err)
+        self.assertIsNone(self.task()["phases"][0]["tier"])
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, _, err = self.ai("tier", "0", "--phase", "1", "--reason", "docs only", expect=1)
+        self.assertIn("tier 1", err)
+
+    def test_tier_zero_on_the_users_word_is_accepted_and_commit_check_prints_it(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.settle(ticket_id)
+        self.ai("tier", "0", "--phase", "1", "--reason", "the user turned the review off", "--word", "sin review")
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertIn("unreviewed on the user's word", out)
+        self.assertIn("sin review", out)
+
+    def test_an_orchestrator_attempt_followed_by_an_agent_attempt_still_refuses_tier_zero(self):
+        self.begin()
+        first = self.acquire()
+        self.settle(first, "--outcome", "blocked", "--model", "opus")
+        second = self.acquire(by="agent")
+        self.ai("settle", second, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        _, _, err = self.ai("tier", "0", "--phase", "1", "--reason", "docs only", expect=1)
+        self.assertIn(first, err)
+
+    def test_an_orchestrator_ticket_that_died_without_work_is_no_authorship_for_the_tier(self):
+        self.begin()
+        died = self.acquire()
+        self.ai("settle", died, "--outcome", "infra-death")
+        agent = self.acquire(by="agent")
+        self.ai("settle", agent, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.ai("tier", "0", "--phase", "1", "--reason", "docs only")
+        self.assertEqual(self.task()["phases"][0]["tier"], 0)
+
+    # --- D36: D10 holds at the commit point ------------------------------------------
+    def agent_attempt_then_orchestrator_attempt(self, word_before=False):
+        """Agent attempt 1 settled ok at tier 0, then an orchestrator attempt 2 settled ok with its note."""
+        self.begin()
+        first = self.acquire(by="agent")
+        self.ai("settle", first, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        if word_before:
+            self.ai("tier", "0", "--phase", "1", "--reason", "docs only", "--word", "sin review")
+        else:
+            self.ai("tier", "0", "--phase", "1", "--reason", "docs only")
+        second = self.acquire()
+        self.settle(second)
+        return second
+
+    def test_a_tier_zero_phase_with_a_later_orchestrator_attempt_is_refused_at_the_commit_point(self):
+        second = self.agent_attempt_then_orchestrator_attempt()
+        _, out, _ = self.ai("commit-check", "--phase", "1", expect=1)
+        self.assertIn(second, out)
+        self.assertIn("ai-team tier --phase 1", out)
+        self.assertIn("--word", out)
+        _, _, err = self.ai("phase", "done", "1", "--commit", self.head, expect=1)
+        self.assertIn("ai-team tier --phase 1", err)
+        _, out, _ = self.ai("status")
+        self.assertIn("Card: commit", out)  # status never fingerprints or compares: the verb states the refusal
+
+    def test_a_word_given_while_every_attempt_was_the_agents_does_not_cover_a_later_orchestrator_attempt(self):
+        second = self.agent_attempt_then_orchestrator_attempt(word_before=True)
+        _, out, _ = self.ai("commit-check", "--phase", "1", expect=1)
+        self.assertIn(second, out)
+        self.assertIn("--word", out)
+
+    def test_a_word_given_after_the_orchestrator_ticket_lets_both_verbs_pass_and_survives_a_regeneration(self):
+        self.agent_attempt_then_orchestrator_attempt(word_before=True)
+        self.ai("tier", "0", "--phase", "1", "--reason", "the user turned the review off", "--word", "sin review")
+        self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", "true", "--failure", "never green when the shell is broken")
+        self.assertEqual(self.task()["phases"][0]["tier_word_after"], 2)  # the regeneration rebuilt the phase entry and kept it
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertIn("unreviewed on the user's word", out)
+        self.ai("phase", "done", "1", "--commit", self.head)
+
+    def test_a_word_does_not_cover_a_later_orchestrator_attempt_after_it(self):
+        self.begin()
+        first = self.acquire()
+        self.settle(first, "--outcome", "blocked", "--model", "opus")
+        second = self.acquire()
+        self.settle(second)
+        self.ai("tier", "0", "--phase", "1", "--reason", "the user turned the review off", "--word", "sin review")
+        third = self.acquire()
+        self.settle(third)
+        _, out, _ = self.ai("commit-check", "--phase", "1", expect=1)
+        self.assertIn(third, out)
+
+    def test_a_tier_zero_phase_whose_attempts_are_all_the_agents_passes_as_before(self):
+        self.begin()
+        first = self.acquire(by="agent")
+        self.ai("settle", first, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.ai("tier", "0", "--phase", "1", "--reason", "docs only")
+        self.ai("commit-check", "--phase", "1")
+
+    # --- D37: a tree git cannot fingerprint refuses an orchestrator's settle -----------
+    def unreadable_file(self):
+        path = os.path.join(self.root, "src", "locked.py")
+        self.write("src/locked.py", "x = 1\n")
+        os.chmod(path, 0o000)
+        self.addCleanup(os.chmod, path, 0o644)
+
+    def test_an_unreadable_file_refuses_every_outcome_of_an_orchestrator_settle_and_the_ticket_stays_open(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.unreadable_file()
+        for outcome in ("ok", "warning", "blocked", "infra-death"):
+            _, _, err = self.settle(ticket_id, "--outcome", outcome, "--model", "opus", expect=1)
+            self.assertIn("cannot fingerprint", err, outcome)
+            self.assertIn("readable", err)
+            self.assertIn("ai-team settle %s" % ticket_id, err)
+        ticket = self.ticket_by_id(ticket_id)
+        self.assertIsNone(ticket["settled_at"])
+        self.assertEqual(self.task()["phases"][0]["attempts"], 1)
+
+    def test_an_infra_death_over_an_unreadable_tree_never_returns_the_attempt(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.unreadable_file()
+        self.ai("settle", ticket_id, "--outcome", "infra-death", expect=1)
+        self.assertEqual(self.task()["phases"][0]["attempts"], 1)
+
+    def test_an_agent_ticket_over_an_unreadable_tree_settles_with_the_line_tree_not_compared(self):
+        self.begin()
+        ticket_id = self.acquire(by="agent")
+        self.unreadable_file()
+        _, out, _ = self.ai("settle", ticket_id, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.assertIn("tree not compared", out)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["tree"])
+
+    def test_the_refusal_names_the_cause_git_reports_for_an_unreadable_file(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.unreadable_file()
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("git reports", err)
+        self.assertIn("make every file readable", err)
+        self.assertNotIn("first commit", err)
+
+    def test_the_refusal_for_a_repository_with_no_commit_tells_the_author_to_make_the_first_commit(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write(".git/HEAD", "ref: refs/heads/gone\n")  # HEAD names no commit: `read-tree HEAD` fails
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("no commit", err)
+        self.assertIn("first commit", err)
+        self.assertNotIn("readable", err)
+
+    # --- D39: an orchestrator ticket with no tree of its issue never settles infra-death ---
+    def issue_tree_lost(self, ticket_id):
+        task = self.task()
+        next(t for t in task["tickets"] if t["id"] == ticket_id)["issue_tree"] = None
+        self.write_task(task)
+
+    def test_a_null_issue_tree_refuses_infra_death_naming_the_blocked_settle_and_keeps_the_authorship(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.issue_tree_lost(ticket_id)  # git could not fingerprint the tree when the ticket was issued
+        self.write("src/app.py", "VALUE = 2\n")
+        self.write("src/rogue.py", "x = 1\n")
+        _, _, err = self.ai("settle", ticket_id, "--outcome", "infra-death", expect=1)
+        self.assertIn("blocked", err)
+        self.assertIn(self.note_path(ticket_id), err)
+        self.assertIn("no tree of its issue", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        self.assertEqual(self.task()["phases"][0]["attempts"], 1)
+        self.settle(ticket_id, "--outcome", "blocked", "--model", "opus")
+        agent = self.acquire(by="agent")
+        self.ai("settle", agent, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        _, _, err = self.ai("tier", "0", "--phase", "1", "--reason", "docs only", expect=1)
+        self.assertIn(ticket_id, err)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+
+    def test_a_ticket_without_the_issue_tree_key_at_all_is_refused_too(self):
+        self.begin()
+        ticket_id = self.acquire()
+        task = self.task()
+        del next(t for t in task["tickets"] if t["id"] == ticket_id)["issue_tree"]
+        self.write_task(task)
+        self.ai("settle", ticket_id, "--outcome", "infra-death", expect=1)
+
+    def test_an_agent_ticket_with_a_null_issue_tree_still_settles_infra_death(self):
+        self.begin()
+        ticket_id = self.acquire(by="agent")
+        self.issue_tree_lost(ticket_id)
+        self.write("src/app.py", "VALUE = 2\n")
+        self.ai("settle", ticket_id, "--outcome", "infra-death")
+        self.assertEqual(self.task()["phases"][0]["attempts"], 0)
+
+    # --- D38: the check timeout is positive -------------------------------------------
+    def test_a_non_positive_check_timeout_is_refused_naming_the_minimum(self):
+        self.begin()
+        ticket_id = self.acquire()
+        for value in ("0", "-5"):
+            _, _, err = self.settle(ticket_id, *self.SETTLE, "--check-timeout", value, expect=2)
+            self.assertIn("--check-timeout", err)
+            self.assertIn("1 to 86400", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+
+    def test_a_check_timeout_over_a_day_is_refused_naming_the_range_and_a_day_is_accepted(self):
+        self.begin()
+        ticket_id = self.acquire()
+        for value in ("86401", "9999999999"):
+            _, _, err = self.settle(ticket_id, *self.SETTLE, "--check-timeout", value, expect=2)
+            self.assertIn("1 to 86400", err)
+            self.assertNotIn("Traceback", err)
+        self.assertIsNone(self.ticket_by_id(ticket_id)["settled_at"])
+        self.settle(ticket_id, *self.SETTLE, "--check-timeout", "86400")
+
+    # --- D9, D5: the lens gates and close read the ticket as any implementer's -------
+    def test_a_bounded_flow_through_review_and_close_holds_no_figures_line(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        self.settle(ticket_id)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("group_files", out)
+        self.assertIn("check `true`: expected exit 0, exit 0", out)
+        self.assertIn(self.note_path(ticket_id), out)
+        lens = out.split()[1]
+        report = self.write(".ai-team/reviews/%s.md" % lens, receipt_block(full_receipt(tier=1)))
+        self.ai("settle", lens, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1", "--report", report)
+        self.ai("commit-check", "--phase", "1")
+        self.ai("phase", "done", "1", "--commit", self.head)
+        _, out, _ = self.ai("close")
+        self.assertNotIn("ai-team figures", out)  # the lens ticket holds its figures; the orchestrator's has none to list
+        self.assertEqual(self.task()["status"], "done")
+
+    def test_a_lens_settle_is_refused_after_the_tree_moved(self):
+        self.begin()
+        ticket_id = self.acquire()
+        self.settle(ticket_id)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        lens = out.split()[1]
+        self.write("src/app.py", "VALUE = 3\n")
+        report = self.write(".ai-team/reviews/%s.md" % lens, receipt_block(full_receipt(tier=1)))
+        _, _, err = self.ai("settle", lens, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1",
+                            "--report", report, expect=1)
+        self.assertIn("working tree changed", err)
+
+    def test_the_lens_prints_the_checks_the_machine_ran_a_red_one_included(self):
+        self.begin(check="test -f .ai-team/green.flag", failure="red until the flag exists")
+        ticket_id = self.acquire()
+        self.settle(ticket_id, "--outcome", "warning", "--model", "opus")
+        self.ai("tier", "2", "--phase", "1", "--reason", "warning adds a tier")
+        for kind in ("reviewer", "security-audit"):
+            _, out, _ = self.ai("acquire", kind, "--phase", "1")
+            self.assertIn("check `test -f .ai-team/green.flag`: expected exit 0, exit 1 (RED)", out)
+            lens = out.split()[1]
+            if kind == "reviewer":
+                report = self.write(".ai-team/reviews/%s.md" % lens, receipt_block(full_receipt(tier=2)))
+            else:
+                report = self.write(".ai-team/reviews/%s.md" % lens, receipt_block(fragment()))
+            self.ai("settle", lens, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1", "--report", report)
+
+    def test_an_agent_ticket_prints_no_check_lines_to_the_lens(self):
+        self.begin()
+        ticket_id = self.acquire(by="agent")
+        self.ai("settle", ticket_id, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertNotIn("check `", out)
+
+    def test_a_long_check_command_is_named_whole_in_the_refusal_and_to_the_lens(self):
+        command = "test -f .ai-team/green.flag" + " && true" * 40 + " && echo THE-END-OF-THE-COMMAND"
+        self.assertGreater(len(command), 300)
+        self.begin(check=command, failure="red until the flag exists")
+        ticket_id = self.acquire()
+        _, _, err = self.settle(ticket_id, expect=1)
+        self.assertIn("THE-END-OF-THE-COMMAND", err)
+        self.settle(ticket_id, "--outcome", "warning", "--model", "opus")
+        self.ai("tier", "2", "--phase", "1", "--reason", "warning adds a tier")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("THE-END-OF-THE-COMMAND", out)
+
+    def test_a_check_digest_with_a_control_character_prints_as_one_escaped_line(self):
+        hostile = "printf 'one\\ntwo\\033[2J'"
+        self.begin(check=hostile, failure="never red: printf succeeds")
+        ticket_id = self.acquire()
+        _, out, _ = self.settle(ticket_id)
+        self.assertNotIn("\x1b", out)
+        _, out, _ = self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertNotIn("\x1b", out)
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith("check `")]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

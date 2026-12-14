@@ -689,6 +689,18 @@ class ChangedPaths(PhaseCase):
         self.assertIn("$'src/cafe\\xcc\\x81.txt'", listed)
         self.assertEqual(len(set(listed)), len(listed))
 
+    def test_a_new_file_whose_name_is_not_nfc_prints_the_rename_remedy_with_no_nfc_entry_and_settles(self):
+        ticket = self.acquire()
+        self.write("src/cafe\u0301.py", "x = 1\n")  # decomposed on disk, and no declaration is its NFC twin
+        _, out, _ = self.settle(ticket)
+        line = [l for l in out.splitlines() if "src/cafe" in l][0]
+        self.assertIn("$'src/cafe\\xcc\\x81.py'", line)
+        self.assertNotIn("cafe\u0301", line)
+        self.assertIn("rename the file to its NFC spelling", line)
+        self.assertIn("src/caf\u00e9.py", line)
+        self.assertNotIn("plan amend", line)  # a declaration is stored in NFC: amending cannot lift this line
+        self.assertEqual(self.ticket_by_id(ticket)["outcome"], "ok")
+
     def test_a_declaration_given_in_another_spelling_is_stored_in_nfc_and_the_machine_says_so(self):
         _, out, _ = self.ai("plan", "amend", "--phase", "1", "--reason", "decomposed", "--file", "src/cafe\u0301.txt")
         self.assertIn("stored in NFC", out)
