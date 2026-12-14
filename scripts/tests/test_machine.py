@@ -1143,5 +1143,129 @@ class Hooks(ProjectCase):
         self.assertEqual(out, "")
 
 
+class TierOnlyRises(ProjectCase):
+    """S2: once a lens ticket of the phase exists, or the phase is past its first attempt, `tier`
+    refuses a lower value; the user's "review off" is the one way down, and it is stored."""
+
+    SETTLE = ("--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+
+    def setUp(self):
+        super().setUp()
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", "true",
+                "--failure", "never green when the shell is broken")
+
+    def implement(self):
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("settle", out.split()[1], *self.SETTLE)
+
+    def lens_settled(self, tier=2):
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        ticket = out.split()[1]
+        report = self.write(".ai-team/reviews/%s.md" % ticket, receipt_block(full_receipt(tier=tier)))
+        self.ai("settle", ticket, *self.SETTLE, "--report", report)
+        return ticket
+
+    def tier(self, value, *extra, expect=0):
+        return self.ai("tier", "--phase", "1", str(value), "--reason", "because", *extra, expect=expect)
+
+    def test_a_lens_ticket_makes_the_tier_final_unless_the_user_says_review_off(self):
+        self.implement()
+        self.tier(2)
+        lens = self.lens_settled()
+        _, _, err = self.tier(0, expect=1)
+        self.assertIn(lens, err)
+        self.assertIn("--word", err)
+        self.assertEqual(self.task()["phases"][0]["tier"], 2)
+        _, _, err = self.tier(1, "--word", "sin review", expect=2)  # the word is a review-off: it goes with tier 0
+        self.assertIn("tier 0", err)
+        self.tier(0, "--word", "sin review")
+        phase = self.task()["phases"][0]
+        self.assertEqual((phase["tier"], phase["tier_word"]), (0, "sin review"))
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertIn("unreviewed on the user's word", out)
+        self.assertIn("sin review", out)
+
+    def test_an_open_lens_ticket_counts_too(self):
+        self.implement()
+        self.tier(2)
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        _, _, err = self.tier(1, expect=1)
+        self.assertIn(out.split()[1], err)
+
+    def test_before_any_lens_ticket_a_correction_downward_is_accepted_on_attempt_1(self):
+        self.implement()
+        self.tier(2)
+        self.tier(1)
+        self.tier(0)
+        self.assertEqual(self.task()["phases"][0]["tier"], 0)
+        self.assertNotIn("tier_word", self.task()["phases"][0])
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertNotIn("unreviewed", out)
+
+    def test_a_phase_past_its_first_attempt_refuses_a_lower_tier_and_accepts_the_same_or_higher(self):
+        self.implement()
+        self.tier(1)
+        self.implement()
+        _, _, err = self.tier(0, expect=1)
+        self.assertIn("attempt 2", err)
+        self.assertEqual(self.task()["phases"][0]["tier"], 1)
+        self.tier(1)  # the tier the phase already holds
+        self.tier(2)
+        self.tier(0, "--word", "no review please")
+        self.assertEqual(self.task()["phases"][0]["tier"], 0)
+
+    def test_raising_the_tier_clears_the_review_off_words(self):
+        self.implement()
+        self.tier(0, "--word", "sin review")
+        self.tier(1)
+        self.assertNotIn("tier_word", self.task()["phases"][0])
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("issued", out)
+
+    def test_an_empty_word_is_refused(self):
+        self.implement()
+        _, _, err = self.tier(0, "--word", "  ", expect=2)
+        self.assertIn("--word", err)
+
+    def test_the_words_are_stored_and_printed_as_one_bounded_line(self):
+        self.implement()
+        _, out, _ = self.tier(0, "--word", "sin\nreview   por favor\n")
+        self.assertEqual(self.task()["phases"][0]["tier_word"], "sin review por favor")
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith("review off")]), 1)
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertIn('unreviewed on the user\'s word: "sin review por favor"', out)
+
+    def test_words_over_the_limit_or_with_control_characters_are_refused_naming_the_limit(self):
+        self.implement()
+        _, _, err = self.tier(0, "--word", "x" * 5000, expect=2)
+        self.assertIn("200", err)
+        _, _, err = self.tier(0, "--word", "ok\x1b[2Jscreen", expect=2)
+        self.assertIn("printable", err)
+        self.assertNotIn("tier_word", self.task()["phases"][0])
+        self.tier(0, "--word", "x" * 200)
+
+    def test_a_hand_edited_stored_word_prints_as_one_bounded_line(self):
+        self.implement()
+        self.tier(0, "--word", "sin review")
+        task = self.task()
+        task["phases"][0]["tier_word"] = "line one\nINJECT: line two " + "y" * 3000
+        path = os.path.join(self.root, ".ai-team", "tasks", "%s.json" % task["task"])
+        with open(path, "w") as handle:
+            json.dump(task, handle)
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertFalse(any(line.startswith("INJECT") for line in out.splitlines()))
+        self.assertLess(max(len(line) for line in out.splitlines()), 400)
+
+    def test_a_committed_phase_is_not_lowered_even_on_the_users_word(self):
+        self.implement()
+        self.tier(1)
+        self.lens_settled(1)
+        self.ai("phase", "done", "1", "--commit", self.head)
+        _, _, err = self.tier(0, "--word", "sin review", expect=1)
+        self.assertIn("committed", err)
+        self.assertEqual(self.task()["phases"][0]["tier"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

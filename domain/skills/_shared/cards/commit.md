@@ -9,6 +9,7 @@ Exit 0 means: implementer settled `ok`/`warning`, tier declared, and — above t
 lens report re-validates unchanged since its `settle` (drift refuses, naming the ticket and
 the path), every CRITICAL it carries is ruled, and every MAJOR is ruled or deferred. Exit 1
 lists what is missing; that list is the next action.
+At any tier the phase's files must still hold what the implementer settled: run the formatter before the settle, since a rewrite after it makes `commit-check` and `phase done` refuse, naming the paths.
 
 ## The commit — the one thing you do to the tree
 

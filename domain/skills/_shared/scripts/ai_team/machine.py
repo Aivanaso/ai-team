@@ -35,6 +35,14 @@ def _nfc(value):
     return unicodedata.normalize("NFC", value) if isinstance(value, str) else value
 
 
+WORD_LIMIT = 200
+
+
+def one_line(text):
+    """Whitespace runs, newlines included, collapse to one space: a stored line is one line."""
+    return " ".join(text.split())
+
+
 def _int_field(name, value):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise MachineError("--%s must be a non-negative integer (got %r)" % (name, value), 2)
@@ -239,7 +247,7 @@ class Machine:
             "the working tree changed while ticket %s was open -- %s. A lens leaves the tree exactly as the "
             "implementer settled it (a mutation probe ends with a byte-for-byte restore). The ticket stays open; "
             "restore, then settle again:\n  %s"
-            % (ticket["id"], "; ".join(changed) if changed else "paths unknown",
+            % (ticket["id"], worktree.describe(changed) if changed else "paths unknown",
                "\n  ".join(restore) if restore else "(git could not name the paths: compare against `git status`)"))
 
     # --- verbs ---------------------------------------------------------------------
@@ -255,6 +263,7 @@ class Machine:
         attempt = None
         if kind == "implementer":
             phase = self.phase(task, phase_n)
+            self._record_baseline(phase)
             phase["attempts"] += 1
             phase["status"] = "implementing"
             attempt = phase["attempts"]
@@ -283,6 +292,23 @@ class Machine:
         task["tickets"].append(ticket)
         self.store.save(task)
         return ticket
+
+    def _record_baseline(self, phase):
+        """The phase's baseline is the tree at its first `phase extract` or first `acquire
+        implementer`, whichever comes first, and is written once: a phase past its first attempt
+        or one that already holds a baseline keeps what it has. A tree git cannot fingerprint
+        leaves the phase without one. Returns whether a baseline was written (the caller saves)."""
+        if phase.get("baseline") or phase["attempts"] > 0:
+            return False
+        tree = worktree.fingerprint(self.store.root)
+        if tree is None:
+            return False
+        phase["baseline"] = tree
+        return True
+
+    def record_baseline(self, task, phase_n):
+        if self._record_baseline(self.phase(task, phase_n)):
+            self.store.save(task)
 
     def attempt_hint(self, task, ticket):
         """The line printed under an issued ticket: how this attempt is launched."""
@@ -414,11 +440,24 @@ class Machine:
         self.store.save(task)
         return ticket
 
-    def declare_tier(self, task, phase_n, tier, reason):
+    def declare_tier(self, task, phase_n, tier, reason, word=None):
+        """A tier only rises. Once a lens ticket of the phase exists, or the phase is past its first
+        attempt, a lower value is refused; declaring the tier the phase holds is always accepted.
+        The user's "review off" (`tier 0 --word "<their words>"`) is the one way down: the words are
+        stored on the phase as `tier_word` and `commit-check` prints them."""
         if tier not in (0, 1, 2):
             raise MachineError("tier must be 0, 1 or 2", 2)
         if not reason or not reason.strip():
             raise MachineError("--reason is required: review cost is never unexplained", 2)
+        if word is not None:
+            word = one_line(word)
+            if not word:
+                raise MachineError("--word carries the user's own words for turning the review off -- quote them, or leave --word out", 2)
+            if len(word) > WORD_LIMIT or not word.isprintable():
+                raise MachineError("--word is one printable line of at most %d characters (got %d) -- quote the user's words "
+                                   "shortened to that, on one line" % (WORD_LIMIT, len(word)), 2)
+            if tier != 0:
+                raise MachineError("--word is the user's review-off: it goes with `tier 0`, not tier %d" % tier, 2)
         phase = self.phase(task, phase_n)
         impl = self._latest(self.tickets(task, "implementer", phase_n, phase["attempts"], settled=True))
         if impl is None:
@@ -428,10 +467,34 @@ class Machine:
                 "phase %d is committed at tier %d -- a committed phase's tier is never lowered (tier %d would "
                 "skip a lens its commit already passed); raising it is allowed" % (phase_n, phase["tier"], tier)
             )
+        if phase["tier"] is not None and tier < phase["tier"] and word is None:
+            final = self._tier_is_final(task, phase)
+            if final:
+                raise MachineError(
+                    "phase %d is at tier %d and %s -- a tier only rises, so tier %d is refused. Raising it is allowed; "
+                    "when the user asked to turn the review off, pass their words: "
+                    "`ai-team tier --phase %d 0 --reason \"...\" --word \"<the user's words>\"`"
+                    % (phase_n, phase["tier"], final, tier, phase_n)
+                )
         phase["tier"] = tier
         phase["tier_reason"] = reason.strip()
+        if tier != 0:
+            phase.pop("tier_word", None)
+        elif word is not None:
+            phase["tier_word"] = word
         self.store.save(task)
         return phase
+
+    def _tier_is_final(self, task, phase):
+        """What makes the phase's tier final: the lens ticket already issued, or the attempt the
+        phase is on; None while the first declaration may still be corrected."""
+        lenses = [t for kind in LENS_KINDS for t in self.tickets(task, kind, phase["n"])]
+        if lenses:
+            first = min(lenses, key=lambda t: int(t["id"][1:]))
+            return "lens ticket %s (%s) was issued" % (first["id"], first["kind"])
+        if phase["attempts"] >= 2:
+            return "the phase is on attempt %d" % phase["attempts"]
+        return None
 
     def ruling(self, task, ticket_id, finding, text, cost_if_wrong):
         ticket = self.ticket(task, ticket_id)
@@ -587,8 +650,13 @@ class Machine:
                 )
         return reasons
 
-    def commit_check(self, task, phase_n):
+    def commit_check(self, task, phase_n, compare_tree=False, notes=None):
+        """`(ok, reasons)`. `compare_tree` adds the comparison of the working tree with what the final
+        implementer ticket settled (S1); only the `commit-check` and `phase done` verbs ask for it,
+        so `status`, the SessionStart hook and the allowed-now list answer without fingerprinting.
+        `notes`, a list the caller passes, receives the informing lines the verb prints."""
         phase = self.phase(task, phase_n)
+        notes = [] if notes is None else notes
         reasons = []
         if phase["status"] == "committed":
             return False, ["phase %d is already committed (%s)" % (phase_n, phase["commit"])]
@@ -600,17 +668,60 @@ class Machine:
             reasons.append("no settled implementer ticket for phase %d" % phase_n)
         elif impl["outcome"] not in GOOD:
             reasons.append("implementer attempt %d settled %s" % (phase["attempts"], impl["outcome"]))
+        elif compare_tree:
+            reasons += self._tree_reasons(task, phase, impl, notes)
         if phase["tier"] is None:
             reasons.append("tier not declared -- `ai-team tier --phase %d <0|1|2> --reason \"...\"`" % phase_n)
         else:
+            if phase["tier"] == 0 and phase.get("tier_word"):
+                notes.append("phase %d is committed unreviewed on the user's word: \"%s\"" % (phase_n, one_line(phase["tier_word"])[:WORD_LIMIT]))
             if phase["tier"] >= 1:
                 reasons += self._lens_gate(task, "reviewer", phase)
             if phase["tier"] == 2:
                 reasons += self._lens_gate(task, "security-audit", phase)
         return (not reasons), reasons
 
+    def _tree_reasons(self, task, phase, impl, notes):
+        """A phase is committed on the tree that was settled: the paths it can affect -- its expected
+        files and every path it changed between its baseline and the settle -- still hold what the
+        final implementer ticket recorded. A path outside that set is never named."""
+        recorded = impl.get("tree")
+        if not recorded:
+            notes.append("tree not compared: ticket %s recorded no tree" % impl["id"])
+            return []
+        now = worktree.fingerprint(self.store.root)
+        if now is None:
+            return ["the working tree cannot be fingerprinted now, so it cannot be compared with what ticket %s settled -- "
+                    "make `git -C <root> add -A` work again (a repository with a commit), then re-run" % impl["id"]]
+        if now == recorded:
+            return []
+        try:
+            expected = [f["path"] for f in phase_of(load_plan(self.store.abs(task["plan"])), phase["n"])["expected_files"]]
+        except MachineError as exc:
+            return ["the plan cannot be loaded, so the tree cannot be compared with what ticket %s settled: %s" % (impl["id"], exc)]
+        changed_by_phase = []
+        if phase.get("baseline"):
+            listed = worktree.phase_changed(self.store.root, phase["baseline"], recorded)
+            if listed is None:
+                notes.append("baseline unreadable: changed paths not listed")
+            else:
+                changed_by_phase = listed
+        entries = worktree.diff_entries(self.store.root, recorded, now)
+        if entries is None:
+            return ["git could not compare the working tree with what ticket %s settled -- re-run `commit-check`; "
+                    "if it persists, open the next attempt (`ai-team acquire implementer --phase %d`)" % (impl["id"], phase["n"])]
+        moved = ["%s\t%s" % entry for entry in entries if worktree.covers(expected + changed_by_phase, entry[1])]
+        if not moved:
+            return []
+        restore = worktree.restore_commands(recorded, moved)
+        return [
+            "the working tree no longer holds what ticket %s settled -- changed since: %s. A phase is committed on the tree "
+            "that was settled: restore the paths, or open the next attempt (`ai-team acquire implementer --phase %d`):\n  %s"
+            % (impl["id"], ", ".join(worktree.display(line.partition("\t")[2]) for line in moved), phase["n"], "\n  ".join(restore))
+        ]
+
     def phase_done(self, task, phase_n, commit):
-        ok, reasons = self.commit_check(task, phase_n)
+        ok, reasons = self.commit_check(task, phase_n, compare_tree=True)
         if not ok:
             raise MachineError("phase %d may not be recorded as committed:\n  - %s" % (phase_n, "\n  - ".join(reasons)))
         completed = subprocess.run(

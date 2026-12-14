@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ai_team import engram, hook  # noqa: E402
 from ai_team.debt import fix as debt_fix  # noqa: E402
 from ai_team.design import append_decisions, approve as approve_design, design_problems, load_design  # noqa: E402
-from ai_team.machine import Machine, TICKET_KINDS  # noqa: E402
+from ai_team.machine import Machine, TICKET_KINDS, WORD_LIMIT, one_line  # noqa: E402
 from ai_team.config import load_config  # noqa: E402
 from ai_team.calibration import DEFAULT_TIMEOUT_S, calibrate_by_running  # noqa: E402
 from ai_team.plan import (  # noqa: E402
@@ -51,6 +51,9 @@ def _task(store, task_id=None, allow_done=False):
     return task
 
 
+PHASE_CARRIED_KEYS = ("baseline", "tier_word")
+
+
 def _sync_phases(task, plan):
     """The task JSON mirrors the plan's phases; attempts and commits survive a regeneration."""
     existing = {p["n"]: p for p in task["phases"]}
@@ -67,6 +70,9 @@ def _sync_phases(task, plan):
             "commit": old["commit"] if old else None,
             "amendments": old["amendments"] if old else [],
         })
+        for key in PHASE_CARRIED_KEYS:  # absent until the machine writes them; a regeneration keeps what it wrote
+            if old and key in old:
+                phases[-1][key] = old[key]
     task["phases"] = phases
 
 
@@ -266,6 +272,7 @@ def cmd_phase_extract(args):
     plan = load_plan(store.abs(task["plan"]))
     out_rel = os.path.join(AI_TEAM_DIR, "plans", task["task"], "phase-%d.md" % args.n)
     write_text(store.abs(out_rel), render_phase(plan, args.n, task["plan"]))
+    Machine(store).record_baseline(task, args.n)
     print(out_rel)
     return 0
 
@@ -281,8 +288,10 @@ def cmd_phase_done(args):
 def cmd_tier(args):
     store = Store(_root(args))
     task = _task(store)
-    phase = Machine(store).declare_tier(task, args.phase, args.tier, args.reason)
+    phase = Machine(store).declare_tier(task, args.phase, args.tier, args.reason, args.word)
     print("phase %d: tier %d (%s)" % (args.phase, phase["tier"], phase["tier_reason"]))
+    if phase["tier"] == 0 and phase.get("tier_word"):
+        print("review off on the user's word: \"%s\" -- stored on the phase; `commit-check` will say so" % one_line(phase["tier_word"])[:WORD_LIMIT])
     return 0
 
 
@@ -340,14 +349,17 @@ def cmd_ruling(args):
 def cmd_commit_check(args):
     store = Store(_root(args))
     task = _task(store)
-    ok, reasons = Machine(store).commit_check(task, args.phase)
+    notes = []
+    ok, reasons = Machine(store).commit_check(task, args.phase, compare_tree=True, notes=notes)
     if ok:
         print("phase %d may be committed -- stage its files, `git commit`, then `ai-team phase done %d --commit <hash>`" % (args.phase, args.phase))
-        return 0
-    print("phase %d may NOT be committed:" % args.phase)
-    for reason in reasons:
-        print("  - " + reason)
-    return 1
+    else:
+        print("phase %d may NOT be committed:" % args.phase)
+        for reason in reasons:
+            print("  - " + reason)
+    for note in notes:
+        print(note)
+    return 0 if ok else 1
 
 
 def cmd_debt_fix(args):
@@ -477,6 +489,7 @@ def build_parser():
     p.add_argument("tier", type=int, choices=(0, 1, 2))
     p.add_argument("--phase", type=int, required=True)
     p.add_argument("--reason", required=True)
+    p.add_argument("--word", help="the user's own words turning the review off; goes with tier 0, stored on the phase")
     p.set_defaults(func=cmd_tier)
 
     p = sub.add_parser("acquire", help="ask for a ticket")
