@@ -22,16 +22,17 @@ def ticket(ticket_id, kind, outcome="ok", phase=None, attempt=None, **figures):
     return {key: value for key, value in entry.items() if value is not Ellipsis}
 
 
-def phase(n, attempts, title="a phase"):
+def phase(n, attempts, title="a phase", **more):
+    """A phase as a task JSON written before the route existed holds it: no baseline, no tier word; `more` adds keys."""
     return {"n": n, "title": title, "status": "committed", "attempts": attempts, "tier": 1,
-            "tier_reason": "tier 1: test", "commit": "abc", "amendments": []}
+            "tier_reason": "tier 1: test", "commit": "abc", "amendments": [], **more}
 
 
-def task_json(task_id, tickets=(), phases=(), kind="bounded", status="done", created_at=None):
+def task_json(task_id, tickets=(), phases=(), kind="bounded", status="done", created_at=None, closed_at=None, rulings=()):
     return {"schema": 1, "task": task_id, "kind": kind, "status": status,
             "created_at": created_at or task_id[:10] + "T09:00:00Z", "updated_at": "2026-11-10T11:00:00Z",
-            "closed_at": None, "design": None, "plan": None, "scope_report": None, "scope_skipped": None,
-            "pending_question": None, "phases": list(phases), "tickets": list(tickets), "rulings": []}
+            "closed_at": closed_at, "design": None, "plan": None, "scope_report": None, "scope_skipped": None,
+            "pending_question": None, "phases": list(phases), "tickets": list(tickets), "rulings": list(rulings)}
 
 
 class SummaryCase(ProjectCase):
@@ -173,6 +174,142 @@ class SummaryOfAResumedImplementer(SummaryCase):
         ]))
         implementer = self.line_of(self.summary(), "implementer")
         self.assertIn("total 4000", implementer)
+
+
+def orchestrated(ticket_id, outcome="ok", phase=1, attempt=1, issued_at="2026-11-10T10:00:00Z", settled_at="2026-11-10T10:10:00Z", **more):
+    """An orchestrator's implementer ticket as the machine records it: no harness figures, a note and its digest."""
+    return ticket(ticket_id, "implementer", outcome=outcome, phase=phase, attempt=attempt, issued_at=issued_at, settled_at=settled_at,
+                  tokens=None, tool_uses=None, duration_s=None, by="orchestrator", report_sha256="0" * 64, **more)
+
+
+class SummaryByAuthor(SummaryCase):
+    """The two routes are listed apart (D14), and a ticket without `by` is the agent's (D1)."""
+
+    def setUp(self):
+        super().setUp()
+        self.record(
+            task_json("2026-11-01-by-the-orchestrator", closed_at="2026-11-01T11:30:00Z", tickets=[
+                orchestrated("t1", outcome="blocked", settled_at="2026-11-10T10:05:00Z"),
+                orchestrated("t2", attempt=2, issued_at="2026-11-10T10:20:00Z", settled_at="2026-11-10T10:35:00Z"),
+                ticket("t3", "reviewer", phase=1, attempt=2, verdict="review-clear"),
+            ], phases=[phase(1, 2)]),
+            task_json("2026-11-02-by-the-agent", closed_at="2026-11-02T09:30:00Z", tickets=[
+                ticket("t1", "implementer", phase=1, attempt=1, by="agent", tokens=2000, duration_s=200),
+            ], phases=[phase(1, 1)]),
+        )
+        self.out = self.summary()
+
+    def test_the_orchestrators_tickets_have_a_line_apart_from_the_agents(self):
+        agent = self.line_of(self.out, "implementer")
+        orchestrator = self.line_of(self.out, "orchestrator implementer")
+        self.assertNotEqual(agent, orchestrator)
+        self.assertEqual(agent.split()[1], "1")
+        self.assertEqual(orchestrator.split()[2], "2")
+        self.assertIn("ok 1", orchestrator)
+        self.assertIn("blocked 1", orchestrator)
+
+    def test_the_orchestrator_line_shows_the_elapsed_time_from_issue_to_settle_and_no_tokens(self):
+        orchestrator = self.line_of(self.out, "orchestrator implementer")
+        self.assertIn("elapsed: mean 600s · total 1200s", orchestrator)  # 300 s and 900 s
+        self.assertIn("tokens: not recorded", orchestrator)
+
+    def test_the_agent_line_keeps_its_own_figures_and_none_of_the_orchestrators(self):
+        agent = self.line_of(self.out, "implementer")
+        self.assertIn("mean 2000", agent)
+        self.assertIn("mean 200s", agent)
+        self.assertNotIn("mean 0", agent)
+
+    def test_an_orchestrator_ticket_with_no_timestamp_pair_reads_not_recorded_and_never_zero(self):
+        self.record(task_json("2026-11-03-no-times", tickets=[orchestrated("t1", settled_at="2026-11-10T09:00:00Z")]))
+        self.assertIn("elapsed: not recorded", self.summary("--last", "1").split("Tasks")[0])
+
+    def test_each_task_names_who_implemented_it(self):
+        blocks = self.out.split("2026-11-02-by-the-agent")
+        self.assertIn("implemented by: orchestrator", blocks[0])
+        self.assertIn("implemented by: agent", blocks[1])
+
+    def test_a_task_with_both_routes_is_mixed(self):
+        self.record(task_json("2026-11-03-mixed", tickets=[
+            orchestrated("t1", outcome="blocked"), ticket("t2", "implementer", phase=1, attempt=2, by="agent")], phases=[phase(1, 2)]))
+        self.assertIn("implemented by: mixed", self.summary("--last", "1"))
+
+    def test_the_elapsed_time_from_creation_to_close_is_shown_in_seconds(self):
+        self.assertIn("elapsed from creation to close: 9000s", self.out)  # 09:00 to 11:30
+        self.assertIn("elapsed from creation to close: 1800s", self.out)
+
+    def test_a_task_not_closed_reads_not_recorded_for_its_elapsed_time(self):
+        self.record(task_json("2026-11-04-open", status="active", created_at="2026-11-04T09:00:00Z"))
+        out = self.summary("--last", "1")
+        self.assertIn("elapsed from creation to close: not recorded", out)
+        self.assertNotIn("elapsed from creation to close: 0s", out)
+
+    def test_each_phase_shows_its_amendments_and_the_verdict_of_its_first_lens_ticket(self):
+        amended = phase(1, 1, "amended", amendments=[{"at": "x", "reason": "r", "files": []}, {"at": "y", "reason": "r", "files": []}])
+        self.record(task_json("2026-11-05-lens", tickets=[
+            ticket("t1", "reviewer", phase=1, attempt=1, verdict="review-findings"),
+            ticket("t2", "reviewer", phase=1, attempt=2, verdict="review-clear")], phases=[amended, phase(2, 1)]))
+        out = self.summary("--last", "1")
+        first, second = self.line_of(out, "phase 1"), self.line_of(out, "phase 2")
+        self.assertIn("2 amendments", first)
+        self.assertIn("reviewer t1 review-findings", first)
+        self.assertNotIn("review-clear", first)
+        self.assertIn("0 amendments", second)
+        self.assertIn("first lens ticket: none", second)
+
+    def test_rulings_and_deferrals_are_counted_for_the_phases_each_author_implemented(self):
+        self.record(task_json("2026-11-06-rulings", tickets=[
+            orchestrated("t1", phase=1), ticket("t2", "reviewer", phase=1, attempt=1, deferred=["F-1", "F-2"]),
+            ticket("t3", "implementer", phase=2, attempt=1, by="agent"), ticket("t4", "reviewer", phase=2, attempt=1, deferred=["F-9"]),
+        ], phases=[phase(1, 1), phase(2, 1)], rulings=[
+            {"at": "x", "ticket": "t2", "finding": "F-3", "text": "t", "cost_if_wrong": "c"}]))
+        out = self.summary("--last", "1")
+        self.assertIn("phases implemented by orchestrator (1): 1 ruling, 2 deferrals", out)
+        self.assertIn("phases implemented by agent (2): 0 rulings, 1 deferral", out)
+
+    def test_phases_at_tier_0_on_the_users_word_are_counted(self):
+        self.record(task_json("2026-11-07-review-off", phases=[
+            phase(1, 1, tier=0, tier_word="review off"), phase(2, 1, tier=0), phase(3, 1, tier_word="stale words")]))
+        out = self.summary("--last", "1")
+        self.assertIn("unreviewed on the user's word: 1 phase (1)", out)
+
+    def test_a_task_with_no_phase_at_tier_0_on_the_users_word_says_none(self):
+        self.assertIn("unreviewed on the user's word: none", self.out)
+
+    def test_an_agent_attempt_after_an_orchestrator_attempt_counts_as_fresh(self):
+        self.record(task_json("2026-11-08-handed-over", tickets=[
+            orchestrated("t1", outcome="blocked"),
+            ticket("t2", "implementer", phase=1, attempt=2, by="agent", tokens=4000, duration_s=400),
+        ], phases=[phase(1, 2)]))
+        out = self.summary("--last", "1")
+        self.assertNotIn("resumed implementer", out)
+        self.assertIn("total 4000", self.line_of(out, "implementer"))
+
+    def test_an_agent_attempt_after_an_agent_attempt_stays_resumed(self):
+        self.record(task_json("2026-11-08-agent-run", tickets=[
+            ticket("t1", "implementer", outcome="blocked", phase=1, attempt=1, by="agent"),
+            ticket("t2", "implementer", phase=1, attempt=2, by="agent", tokens=4000, duration_s=400),
+        ], phases=[phase(1, 2)]))
+        out = self.summary("--last", "1")
+        self.assertIn("4000", self.line_of(out, "resumed implementer"))
+        self.assertNotIn("total 4000", self.line_of(out, "implementer"))
+
+    def test_the_route_of_the_previous_attempt_is_read_within_its_own_phase(self):
+        self.record(task_json("2026-11-08-other-phase", tickets=[
+            orchestrated("t1", phase=1), ticket("t2", "implementer", phase=2, attempt=1, by="agent"),
+            ticket("t3", "implementer", phase=2, attempt=2, by="agent", tokens=4000)], phases=[phase(1, 1), phase(2, 2)]))
+        self.assertIn("1 ticket", self.line_of(self.summary("--last", "1"), "resumed implementer"))
+
+    def test_a_task_json_without_by_counts_its_tickets_as_the_agents(self):
+        legacy = {key: value for key, value in ticket("t1", "implementer", phase=1, attempt=1).items() if key != "by"}
+        self.record(task_json("2026-11-09-legacy", tickets=[legacy, {**legacy, "id": "t2", "attempt": 2}], phases=[phase(1, 2)]))
+        out = self.summary("--last", "1")
+        self.assertNotIn("orchestrator implementer", out)
+        self.assertIn("implemented by: agent", out)
+        self.assertIn("resumed implementer", out)
+
+    def test_the_last_line_tells_the_orchestrators_non_ok_outcomes_apart_from_the_agents(self):
+        last = self.summary().strip().splitlines()[-1]
+        self.assertEqual(last, "Most outcomes other than ok: orchestrator implementer (1)")
 
 
 class SummaryOfMissingFigures(SummaryCase):

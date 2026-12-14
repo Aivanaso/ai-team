@@ -38,7 +38,9 @@ When the task JSON's `status` is not `done` (Decision Gates warning row), the Re
   could not fail, findings that did not decrease) → **`Scope: project | framework`** —
   `framework` when the mechanism that let it happen is a card, a skill, a protocol or a machine
   verb; `project` when it is the repository's tooling, convention or code. The friction ends
-  there: it describes and cites, and proposes nothing. Language- and repo-specific detail is
+  there: it describes and cites, and proposes nothing. A friction about an implementation
+  names who implemented (`tickets[].by`: `orchestrator` or `agent`), so the two routes can be
+  told apart when retros are counted. Language- and repo-specific detail is
   kept whole, never abstracted. Attempts are the
   first place to look: every attempt beyond the first has a cause, and the cause is either the
   design (the constraint was wrong or missing), the plan (a file or check was missing) or the
@@ -50,9 +52,11 @@ Copied from the task JSON — never recomputed beyond sums of its columns, never
 
 - **Tickets** — one row per settled ticket, verbatim:
 
-  | id | kind | phase | attempt | model | tokens | tool uses | duration | outcome / verdict |
-  |---|---|---|---|---|---|---|---|---|
+  | id | kind | by | phase | attempt | model | tokens | tool uses | duration | outcome / verdict |
+  |---|---|---|---|---|---|---|---|---|---|
 
+  The `by` column is copied from `tickets[].by`: `orchestrator` or `agent` for an implementer
+  ticket (a ticket without the field reads `agent`), `–` for every other kind.
 - **Attempts per phase** — `phases[].attempts`, and for each attempt beyond 1 the reviewer's
   finding count, so the trend is visible (decreasing / not).
 - **Rulings** — `rulings[]`, each with its finding and cost-if-wrong quoted.
@@ -60,8 +64,9 @@ Copied from the task JSON — never recomputed beyond sums of its columns, never
 - **Amendments** — `phases[].amendments[]`, each reason quoted: these are plan defects.
 - **Totals** — tokens, tool uses, duration summed over the settled tickets; commits per phase.
 
-A figure the JSON does not hold (e.g. an `infra-death` ticket's tokens) is written "not
-recorded", never guessed.
+A figure the JSON does not hold (e.g. an `infra-death` ticket's tokens, or any harness figure
+of an orchestrator's implementer ticket) is written "not recorded", never guessed and never
+zero.
 
 ## Watch-items for the next task
 
@@ -84,18 +89,18 @@ recorded", never guessed.
 
 ## Frictions
 1. **F1 — attempt 2 on phase 2 for a constraint that was a mechanism.** The design's decision
-   "totals are rounded with `Tax::round`" named a helper, not an invariant; the implementer used
+   "totals are rounded with `Tax::round`" named a helper, not an invariant; the agent implementer (`tickets[t4].by: agent`) used
    it, the reviewer flagged a rounding defect in a path the helper never covered
    (`…-phase-2-attempt-1-reviewer.md` F-1, CRITICAL). Mechanism: the decision test (card:
    classify) was not applied at approval. Scope: framework.
 
 ## Metrics
-| id | kind | phase | attempt | model | tokens | tool uses | duration | outcome / verdict |
-|---|---|---|---|---|---|---|---|---|
-| t1 | scout-scope | – | – | sonnet | 40,000 | 22 | 180s | ok |
-| t2 | implementer | 1 | 1 | sonnet | 90,000 | 31 | 400s | ok |
-| t3 | reviewer | 1 | 1 | sonnet | 52,000 | 18 | 210s | ok / review-clear |
-| … | | | | | | | | |
+| id | kind | by | phase | attempt | model | tokens | tool uses | duration | outcome / verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| t1 | scout-scope | – | – | – | sonnet | 40,000 | 22 | 180s | ok |
+| t2 | implementer | agent | 1 | 1 | sonnet | 90,000 | 31 | 400s | ok |
+| t3 | reviewer | – | 1 | 1 | sonnet | 52,000 | 18 | 210s | ok / review-clear |
+| … | | | | | | | | | |
 
 Attempts per phase: phase 1 → 1; phase 2 → 2 (findings 3 → 0).
 
