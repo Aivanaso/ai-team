@@ -23,7 +23,7 @@ each phase: implementer (attempt 1..6) → tier from the diff → reviewer [+ se
 |---|---|
 | `ai-team` machine (`domain/skills/_shared/scripts/ai-team`, Python stdlib) | one JSON per task under `.ai-team/tasks/`; tickets for every launch; attempts per phase; plan generation; receipt validation; the commit gate; the balance |
 | two hooks (Claude Code) | `PreToolUse` on `Agent`: an `organic-*` launch without a ticket is denied with the exact command to run; `SessionStart`: `ai-team status` lands in the session's context |
-| eight cards (`domain/skills/_shared/cards/`) | the orchestrator's judgment, one short card per moment: classify · design · plan · delegate · ingest · review · commit · close |
+| nine cards (`domain/skills/_shared/cards/`) | the orchestrator's judgment, one short card per moment: classify · design · plan · delegate · implement · ingest · review · commit · close |
 | five skills (`domain/skills/organic-*/`) | scout (bootstrap · map · scope), implementer, reviewer, security (threat-model · code-audit), retro |
 
 ### The design is the source of constraints

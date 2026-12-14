@@ -1,6 +1,6 @@
 # ai-team — Claude Code Adapter
 
-Install the ai-team framework — a task state machine, two hooks, eight orchestrator cards and
+Install the ai-team framework — a task state machine, two hooks, nine orchestrator cards and
 five sub-agent skills — for use with Claude Code.
 
 ## Install

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ai_team import engram, hook  # noqa: E402
 from ai_team.debt import fix as debt_fix  # noqa: E402
 from ai_team.design import append_decisions, approve as approve_design, design_problems, load_design  # noqa: E402
-from ai_team.machine import LENS_KINDS, Machine, TICKET_KINDS, printable_word  # noqa: E402
+from ai_team.machine import LENS_KINDS, Machine, ROUTES, TICKET_KINDS, printable_word, ticket_by  # noqa: E402
 from ai_team.config import load_config  # noqa: E402
 from ai_team.calibration import DEFAULT_TIMEOUT_S, calibrate_by_running  # noqa: E402
 from ai_team.plan import (  # noqa: E402
@@ -310,17 +310,28 @@ def cmd_acquire(args):
     store = Store(_root(args))
     task = _task(store, args.task, allow_done=(args.kind == "retro"))
     machine = Machine(store)
-    ticket = machine.acquire(task, args.kind, args.phase)
+    notes = []
+    ticket = machine.acquire(task, args.kind, args.phase, by=args.by, word=args.word, notes=notes)
     line = "ticket %s issued: %s" % (ticket["id"], ticket["kind"])
     if ticket["phase"] is not None:
         line += " phase %d attempt %s" % (ticket["phase"], ticket["attempt"])
+    if ticket["kind"] == "implementer" and ticket_by(ticket) == "orchestrator":
+        line += " by orchestrator"
     print(line)
+    for note in notes:
+        print(note)
     hint = machine.attempt_hint(task, ticket)
     if hint:
         print(hint)
     if ticket["kind"] in LENS_KINDS:
         for scope_line in machine.lens_scope_lines(task, ticket) + machine.lens_check_lines(task, ticket):
             print(scope_line)
+    if ticket["kind"] == "implementer" and ticket_by(ticket) == "orchestrator":
+        note = machine.note_path(task, ticket)
+        print("settle with: ai-team settle %s --outcome <ok|warning|needs_input|blocked|failed|infra-death> --model <your own model> --report %s "
+              "[--check-timeout <s>] -- no harness figures; at ok or warning the machine runs the phase's checks, so give the Bash call a timeout "
+              "above the longest check" % (ticket["id"], note))
+        return 0
     print("settle with: ai-team settle %s --outcome <ok|warning|needs_input|blocked|failed|infra-death> --model <m> [--tokens <n> --tool-uses <n> --duration <s>]%s"
           % (ticket["id"], " --report <path.md>" if ticket["kind"] in ("reviewer", "security-audit", "scout-scope", "scout-map") else ""))
     return 0
@@ -514,6 +525,8 @@ def build_parser():
     p.add_argument("kind", choices=TICKET_KINDS)
     p.add_argument("--phase", type=int)
     p.add_argument("--task")
+    p.add_argument("--by", choices=ROUTES, help="implementer only: who works under the ticket; default the route in force (the latest implementer ticket's `by`)")
+    p.add_argument("--word", help="implementer only: the user's own words moving the task to the other route; required with a --by that changes it, stored on the ticket")
     p.set_defaults(func=cmd_acquire)
 
     p = sub.add_parser("settle", help="close a ticket; the harness figures come with it or later with `figures` (an orchestrator's ticket holds none)")

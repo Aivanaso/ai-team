@@ -61,6 +61,25 @@ def printable_word(text):
     return "".join(out)
 
 
+def user_word(word, purpose):
+    """The user's own words, stored as one line: whitespace collapsed, at most WORD_LIMIT printable characters.
+    `purpose` completes "the user's own words for ..." in the refusal (exit 2: a flag misused)."""
+    word = one_line(word)
+    if not word:
+        raise MachineError("--word carries the user's own words for %s -- quote them, or leave --word out" % purpose, 2)
+    if not word.isprintable():
+        shown = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in word[:WORD_LIMIT])
+        raise MachineError("--word holds a character that is not printable (in %s) -- quote the user's words again with printable characters only, "
+                           "on one line" % shown, 2)
+    if len(word) > WORD_LIMIT:
+        raise MachineError("--word is at most %d characters (got %d) -- quote the user's words shortened to that, on one line"
+                           % (WORD_LIMIT, len(word)), 2)
+    return word
+
+
+ROUTES = ("orchestrator", "agent")
+
+
 def ticket_by(ticket):
     """Who works under an implementer ticket: `orchestrator` or `agent`. A ticket without the field
     (written before the route existed) reads as the agent's, wherever it is read."""
@@ -158,8 +177,9 @@ class Machine:
         raise MachineError("task %s has no ticket %s" % (task["task"], ticket_id))
 
     # --- conditions ----------------------------------------------------------------
-    def conditions(self, task, kind, phase_n):
-        """Every reason the ticket cannot be issued now; an empty list means allowed."""
+    def conditions(self, task, kind, phase_n, by=None, word=None):
+        """Every reason the ticket cannot be issued now; an empty list means allowed. `by` and `word` are the
+        flags of `acquire implementer` (`--by`, `--word`)."""
         if kind not in TICKET_KINDS:
             return ["unknown ticket kind %r (kinds: %s)" % (kind, ", ".join(TICKET_KINDS))]
         missing = []
@@ -193,9 +213,48 @@ class Machine:
                 missing.append("design must be approved (`ai-team design approve <path>`)")
         elif kind == "implementer":
             missing += self._implementer_conditions(task, design, phase_n)
+            missing += self._route_conditions(task, phase_n, by, word)
         elif kind in LENS_KINDS:
             missing += self._lens_conditions(task, kind, phase_n)
+        if kind != "implementer" and (by is not None or word is not None):
+            missing.append("--by and --word belong to `acquire implementer` (they name who implements a phase) -- leave them out of `acquire %s`" % kind)
         return missing
+
+    def default_route(self, task):
+        """The route of a task that holds no implementer ticket yet: the agent's. A task in flight keeps the
+        route its tickets name when this changes, since `route_in_force` reads the tickets first."""
+        return "agent"
+
+    def route_in_force(self, task):
+        """`(by, words)`: who implements under the next implementer ticket -- the `by` of the task's latest implementer
+        ticket, whatever its phase -- and the user's words that set it, found on the latest ticket of the unbroken run of
+        that route that carries any (None when none was given)."""
+        issued = self.tickets(task, "implementer")
+        if not issued:
+            return self.default_route(task), None
+        route = ticket_by(issued[-1])
+        for ticket in reversed(issued):
+            if ticket_by(ticket) != route:
+                break
+            if ticket.get("by_word"):
+                return route, ticket["by_word"]
+        return route, None
+
+    def _route_conditions(self, task, phase_n, by, word):
+        """`--by` names who implements this attempt. The route in force is the default; naming the other route is the
+        user's word and carries it in `--word`."""
+        phase = "--phase %d" % phase_n if phase_n is not None else "--phase <n>"
+        if by is None:
+            if word is None:
+                return []
+            return ["--word goes with --by: it carries the user's words for the route you name -- `ai-team acquire implementer %s --by <orchestrator|agent> --word \"<the user's words>\"`" % phase]
+        if by not in ROUTES:
+            return ["--by is `orchestrator` or `agent` (got %r)" % by]
+        in_force, _ = self.route_in_force(task)
+        if by != in_force and word is None:
+            return ["the route in force is `%s`; `--by %s` changes it, and only the user's words do that -- "
+                    "`ai-team acquire implementer %s --by %s --word \"<the user's words>\"`" % (in_force, by, phase, by)]
+        return []
 
     def _implementer_conditions(self, task, design, phase_n):
         missing = []
@@ -289,21 +348,42 @@ class Machine:
                "\n  ".join(restore) if restore else "(git could not name the paths: compare against `git status`)"))
 
     # --- verbs ---------------------------------------------------------------------
-    def acquire(self, task, kind, phase_n):
+    def acquire(self, task, kind, phase_n, by=None, word=None, notes=None):
         if kind in ("scout-map", "security-threat-model", "scout-scope", "retro"):
             phase_n = None
         elif phase_n is None:
             current = self.current_phase(task)
             phase_n = current["n"] if current else None
-        missing = self.conditions(task, kind, phase_n)
+        if word is not None:
+            word = user_word(word, "changing the route")
+        missing = self.conditions(task, kind, phase_n, by, word)
         if missing:
             raise MachineError("acquire %s refused:\n  - %s" % (kind, "\n  - ".join(missing)))
         attempt = None
+        route = None
         issue_tree = None
         if kind == "implementer":
             phase = self.phase(task, phase_n)
-            issue_tree = worktree.fingerprint(self.store.root)
-            self._record_baseline(phase, issue_tree)
+            route = by or self.route_in_force(task)[0]
+            if route == "orchestrator":
+                issue_tree = worktree.fingerprint(self.store.root)  # the tree the attempt starts from: its `infra-death` is compared with it
+                if issue_tree is None:
+                    raise MachineError(
+                        "acquire implementer refused: the ticket would be the orchestrator's, and git cannot fingerprint the working tree, so it "
+                        "could not hold the tree of its issue and its phase could not hold a baseline: %s; then run the same `ai-team acquire "
+                        "implementer --phase %d ...` again" % (self._fingerprint_cause(), phase_n))
+                if not self._record_baseline(phase, issue_tree) and not phase.get("baseline"):
+                    head = self._head_tree()
+                    if head is None:  # fingerprint above needed HEAD, so this is a race: refuse as the unreadable tree does
+                        raise MachineError("acquire implementer refused: git cannot read the tree of the last commit (HEAD): %s; then run the same "
+                                           "`ai-team acquire implementer --phase %d ...` again" % (self._fingerprint_cause(), phase_n))
+                    phase["baseline"] = head
+                    if notes is not None:
+                        notes.append("phase %d had no baseline (its first attempt could not record one): the tree of the last commit is its baseline now, "
+                                     "so every path that differs from the last commit counts as changed by the phase, the work of earlier attempts "
+                                     "included" % phase_n)
+            else:
+                self._record_baseline(phase)  # fingerprints only for the phase's first attempt, when it has no baseline yet
             phase["attempts"] += 1
             phase["status"] = "implementing"
             attempt = phase["attempts"]
@@ -330,10 +410,21 @@ class Machine:
             "tree": None,
         }
         if kind == "implementer":
-            ticket["issue_tree"] = issue_tree  # the tree the attempt started from: an orchestrator's `infra-death` is compared with it
+            ticket["by"] = route
+            if word is not None:
+                ticket["by_word"] = word
+            if route == "orchestrator":
+                ticket["issue_tree"] = issue_tree
         task["tickets"].append(ticket)
         self.store.save(task)
         return ticket
+
+    def _head_tree(self):
+        """The tree id of the last commit (HEAD), or None when git cannot read it."""
+        done = subprocess.run(["git", "-C", self.store.root, "rev-parse", "--verify", "--quiet", "HEAD^{tree}"],
+                              capture_output=True, text=True, check=False)
+        tree = done.stdout.strip()
+        return tree if done.returncode == 0 and worktree.is_tree_id(tree) else None
 
     def _record_baseline(self, phase, tree=_UNSET):
         """The phase's baseline is the tree at its first `phase extract` or first `acquire
@@ -496,19 +587,40 @@ class Machine:
         return notes
 
     def attempt_hint(self, task, ticket):
-        """The line printed under an issued ticket: how this attempt is launched."""
+        """The line printed under an issued ticket: how this attempt is worked."""
         kind, attempt = ticket["kind"], ticket["attempt"]
         if attempt is None:
             return None
         if kind == "implementer":
+            if ticket_by(ticket) == "orchestrator":
+                return ("attempt %d: you implement this phase yourself, under this ticket -- read the card %s, then settle the ticket "
+                        "with your implementation note" % (attempt, self.card_path("implement")))
             if attempt in RESUME_ATTEMPTS:
-                return "attempt %d: resume the attempt-1 implementer (SendMessage) with the findings" % attempt
+                start = self._agent_run_start(task, ticket["phase"], attempt)
+                if start is not None:
+                    return "attempt %d: resume the attempt-%d implementer (SendMessage) with the findings" % (attempt, start)
+                return ("attempt %d: fresh implementer (sonnet) -- the previous attempt was the orchestrator's, so no agent exists "
+                        "to resume" % attempt)
             if attempt in FRESH_STRONGER_ATTEMPTS:
                 return "attempt %d: fresh implementer on the stronger model (opus)" % attempt
             return "attempt 1: fresh implementer (sonnet)"
         if kind in LENS_KINDS and attempt >= 2:
             return self._lens_prior_hint(task, kind, ticket["phase"], attempt)
         return None
+
+    def _agent_run_start(self, task, phase_n, attempt):
+        """The attempt at which the agent resumable at `attempt` was launched: the first of the unbroken run of agent
+        attempts that ends with the phase's previous one. None when the previous attempt was the orchestrator's (no
+        agent exists to resume). A phase whose earlier tickets are not on record reads as an agent run from attempt 1."""
+        def of(n):
+            return self._latest(self.tickets(task, "implementer", phase_n, n))
+        previous = of(attempt - 1)
+        if previous is not None and _orchestrators(previous):
+            return None
+        start = attempt - 1
+        while start > 1 and of(start - 1) is not None and not _orchestrators(of(start - 1)):
+            start -= 1
+        return start
 
     def _prior_lens_ticket(self, task, kind, phase_n, attempt):
         """The latest settled ticket of this lens kind and phase, from an earlier attempt, that
@@ -653,6 +765,8 @@ class Machine:
     def _note_path(task, ticket):
         return ".ai-team/implementations/%s-phase-%d-attempt-%d.md" % (task["task"], ticket["phase"], ticket["attempt"])
 
+    note_path = _note_path
+
     def _check_note_path(self, task, ticket, report_rel):
         """The implementation note is the attempt's own: exactly its path, never an earlier attempt's or another file."""
         expected = self._note_path(task, ticket)
@@ -693,26 +807,31 @@ class Machine:
             "--model <m> --report %s`); a blocked attempt counts as an attempt"
             % (ticket["id"], worktree.describe(changed) if changed else "paths unknown", note, ticket["id"], note))
 
-    def _unfingerprintable(self, ticket):
-        """An orchestrator ticket never settles over a tree nobody compared: git cannot fingerprint it, so the settle
-        is refused whatever its outcome, naming the cause git reports and the command that repairs it."""
-        root, command = self.store.root, "ai-team settle %s ..." % ticket["id"]
+    def _fingerprint_cause(self):
+        """Why git cannot fingerprint the working tree, in the words git gives, and the command that repairs it. The
+        reported line is printed through `printable_word`, so a file name holding a control character never
+        reaches the terminal raw."""
+        root = self.store.root
         quoted = worktree.shell_quote(root)
         env = dict(os.environ, LC_ALL="C")
 
         def git(*args):
             return subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, errors="replace", check=False, env=env)
         if git("rev-parse", "--git-dir").returncode != 0:
-            why = "the project is not a git repository -- run `git -C %s init` and make its first commit" % quoted
-        elif git("rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode != 0:
-            why = "the repository has no commit (git cannot read HEAD) -- make its first commit: `git -C %s add -A && git -C %s commit -m <message>`" % (quoted, quoted)
-        else:
-            dry = git("add", "-A", "-n")
-            lines = [line for line in (dry.stderr or "").splitlines() if line.strip()]
-            reported = printable_word(lines[0]) if lines else "no reason"
-            why = "git reports: %s -- make every file readable (`git -C %s add -A -n` shows what fails)" % (reported, quoted)
+            return "the project is not a git repository -- run `git -C %s init` and make its first commit" % quoted
+        if git("rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode != 0:
+            return "the repository has no commit (git cannot read HEAD) -- make its first commit: `git -C %s add -A && git -C %s commit -m <message>`" % (quoted, quoted)
+        dry = git("add", "-A", "-n")
+        lines = [line for line in (dry.stderr or "").splitlines() if line.strip()]
+        reported = printable_word(lines[0]) if lines else "no reason"
+        return "git reports: %s -- make every file readable (`git -C %s add -A -n` shows what fails)" % (reported, quoted)
+
+    def _unfingerprintable(self, ticket):
+        """An orchestrator ticket never settles over a tree nobody compared: git cannot fingerprint it, so the settle
+        is refused whatever its outcome, naming the cause git reports and the command that repairs it."""
         return MachineError("ticket %s is the orchestrator's and git cannot fingerprint the working tree, so nothing can be compared and the settle "
-                            "is refused (the ticket stays open): %s; then run `%s` again" % (ticket["id"], why, command))
+                            "is refused (the ticket stays open): %s; then run `ai-team settle %s ...` again"
+                            % (ticket["id"], self._fingerprint_cause(), ticket["id"]))
 
     def _run_checks(self, task, phase_n, timeout_s):
         """The machine runs every acceptance check of the phase and returns what each did: the command, the
@@ -777,12 +896,7 @@ class Machine:
         if not reason or not reason.strip():
             raise MachineError("--reason is required: review cost is never unexplained", 2)
         if word is not None:
-            word = one_line(word)
-            if not word:
-                raise MachineError("--word carries the user's own words for turning the review off -- quote them, or leave --word out", 2)
-            if len(word) > WORD_LIMIT or not word.isprintable():
-                raise MachineError("--word is one printable line of at most %d characters (got %d) -- quote the user's words "
-                                   "shortened to that, on one line" % (WORD_LIMIT, len(word)), 2)
+            word = user_word(word, "turning the review off")
             if tier != 0:
                 raise MachineError("--word is the user's review-off: it goes with `tier 0`, not tier %d" % tier, 2)
         phase = self.phase(task, phase_n)
@@ -1242,7 +1356,8 @@ class Machine:
                 hint = ""
                 if current is not None and (kind == "implementer" or kind in LENS_KINDS):
                     attempt = current["attempts"] + (1 if kind == "implementer" else 0)
-                    line = self.attempt_hint(task, {"kind": kind, "attempt": attempt, "phase": current["n"]})
+                    line = self.attempt_hint(task, {"kind": kind, "attempt": attempt, "phase": current["n"],
+                                                    "by": self.route_in_force(task)[0]})
                     hint = " (%s)" % line if line else ""
                 allowed.append("acquire %s%s" % (label, hint))
         for ticket in self.open_tickets(task):
@@ -1268,13 +1383,16 @@ class Machine:
         current = self.current_phase(task)
         if current is None:
             return "close"
-        if self.open_tickets(task):
-            return "ingest"
+        opens = self.open_tickets(task)
+        if opens:
+            own = [t for t in opens if t["phase"] == current["n"] and _orchestrators(t)]
+            return "implement" if own else "ingest"
+        next_step = "implement" if self.route_in_force(task)[0] == "orchestrator" else "delegate"
         impl = self._latest(self.tickets(task, "implementer", current["n"], current["attempts"], settled=True))
         if current["attempts"] == 0 or impl is None:
-            return "delegate"
+            return next_step
         if impl["outcome"] not in GOOD:
-            return "delegate"
+            return next_step
         ok, _ = self.commit_check(task, current["n"])
         if ok:
             return "commit"
@@ -1300,7 +1418,17 @@ class Machine:
             "open_tickets": self.open_tickets(task), "allowed": allowed, "denied": denied,
             "warnings": warnings, "balance": self.balance(task),
             "moment": self.moment(task), "card": self.card_path(self.moment(task)),
+            "route": dict(zip(("by", "word"), self.route_in_force(task))),
         }
+
+    def _route_line(self, task):
+        """Who implements under the next implementer ticket, and the user's words that set it."""
+        route, word = self.route_in_force(task)
+        if word:
+            return "Route: %s · set on the user's words: \"%s\"" % (route, printable_word(word))
+        if not self.tickets(task, "implementer"):
+            return "Route: %s (the default; no implementer ticket yet)" % route
+        return "Route: %s (no words recorded)" % route
 
     def status_text(self, task):
         if task is None:
@@ -1333,6 +1461,8 @@ class Machine:
             lines.append(phase_line)
         elif task["phases"]:
             lines.append("Phases: %d/%d committed" % (len(task["phases"]), len(task["phases"])))
+        if task["phases"]:
+            lines.append(self._route_line(task))
         for ticket in view["open_tickets"]:
             extra = "" if ticket["phase"] is None else ", phase %d, attempt %s" % (ticket["phase"], ticket["attempt"])
             lines.append("Open: %s (%s%s) since %s" % (ticket["id"], ticket["kind"], extra, ticket["issued_at"][11:]))

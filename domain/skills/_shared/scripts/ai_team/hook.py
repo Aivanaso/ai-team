@@ -4,7 +4,8 @@ line on stderr, never a traceback and never a block the orchestrator cannot expl
 
 pre-tool-use  PreToolUse on `Agent`: acts only when tool_input.subagent_type starts with
               `organic-`; walks up from the payload's cwd to `.ai-team/`; requires an open
-              ticket of a compatible kind. Denies with a JSON permissionDecision whose reason
+              ticket of a compatible kind, and an open implementer ticket whose `by` is
+              `orchestrator` is not compatible with an `organic-implementer` launch. Denies with a JSON permissionDecision whose reason
               names the exact command to run.
 session-start SessionStart (startup|clear|compact): prints `status` so the orchestrator wakes
               up with the live state in context; silent when there is no `.ai-team/`.
@@ -13,7 +14,7 @@ session-start SessionStart (startup|clear|compact): prints `status` so the orche
 import json
 import sys
 
-from ai_team.machine import AGENT_KINDS, Machine
+from ai_team.machine import AGENT_KINDS, Machine, ticket_by
 from ai_team.store import MachineError, Store, find_root, launcher
 
 
@@ -40,6 +41,18 @@ def _acquire_hint(machine, task, kinds, bin_):
     return " or ".join("`%s`" % c for c in commands)
 
 
+def _orchestrator_deny(machine, bin_, task, ticket):
+    """An open implementer ticket whose `by` is `orchestrator` is the orchestrator's own work: a sub-agent launch under it is
+    not authorised. The reason informs and names the two steps that hand the phase to the sub-agent."""
+    note = machine.note_path(task, ticket)
+    return ("ai-team: ticket %s (implementer, phase %s, attempt %s) is open and is the orchestrator's: you implement this phase yourself, so "
+            "launching `organic-implementer` under it is not authorised. To hand the phase to the sub-agent, in this order: "
+            "(1) write %s and settle the ticket blocked: `%s settle %s --outcome blocked --model <m> --report %s`; "
+            "(2) `%s acquire implementer --phase %s --by agent --word \"<the user's words>\"` -- the user's words, because the route changes -- "
+            "then launch the sub-agent."
+            % (ticket["id"], ticket["phase"], ticket["attempt"], note, bin_, ticket["id"], note, bin_, ticket["phase"]))
+
+
 def pre_tool_use(payload):
     """Return (exit_code, stdout, stderr)."""
     if payload.get("tool_name") != "Agent":
@@ -60,11 +73,13 @@ def pre_tool_use(payload):
     candidates = [task] if task is not None else []
     if "retro" in kinds:
         candidates += [t for t in store.list_tasks() if t["status"] == "done"]
+    bin_ = launcher()
     for candidate in candidates:
         for ticket in machine.open_tickets(candidate):
             if ticket["kind"] in kinds:
+                if ticket["kind"] == "implementer" and ticket_by(ticket) == "orchestrator":
+                    return 0, _deny(_orchestrator_deny(machine, bin_, candidate, ticket)), ""
                 return 0, "", ""
-    bin_ = launcher()
     if task is None and "retro" not in kinds:
         return 0, _deny(
             "ai-team: no task in progress under %s -- a sub-agent launch needs a ticket. %s Bounded change: "

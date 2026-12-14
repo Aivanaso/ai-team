@@ -10,7 +10,7 @@ the hooks enforce it, you do not need to remember it.
   (`status` first, always, before any delegation; then what "Allowed now" says).
 - `status` names a card for the moment. Read that card, and only that one, when the moment
   arrives: `~/.claude/skills/_shared/cards/<card>.md` (classify · design · plan · delegate ·
-  ingest · review · commit · close). Contract of the machine: `~/.claude/skills/_shared/machine.md`.
+  implement · ingest · review · commit · close). Contract of the machine: `~/.claude/skills/_shared/machine.md`.
 - Every request is classified aloud first: question · bounded change · large change.
 - Constraints come from the approved design or the four lines the user approved -- never
   from your own head at delegation time. The plan is generated; you never write it.

@@ -18,7 +18,7 @@ Run it yourself, never ask the user to: `~/.config/opencode/skills/_shared/scrip
 - `status` first, always, before any delegation, and after every sub-agent returns.
 - Do what "Allowed now" says; when a verb refuses, do what its message names -- never work around it.
 - `status` names a card for the moment. Read that card, and only that one:
-  `~/.config/opencode/skills/_shared/cards/<card>.md` (classify · design · plan · delegate · ingest · review · commit · close).
+  `~/.config/opencode/skills/_shared/cards/<card>.md` (classify · design · plan · delegate · implement · ingest · review · commit · close).
 - The contract -- verbs, ticket conditions, the task JSON, the inputs it parses --
   is `~/.config/opencode/skills/_shared/machine.md`.
 

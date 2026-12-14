@@ -1356,6 +1356,58 @@ class Hooks(ProjectCase):
         _, out, _ = self.ai("hook", "pre-tool-use", stdin=self._payload("organic-retro"))
         self.assertEqual(out, "")
 
+    # --- D12: an open orchestrator ticket does not authorise an organic-implementer launch ----------------
+    def _bounded_with_open_implementer(self, *flags):
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("plan", "generate", "--objective", "x", "--check", "true", "--failure", "never green when the shell is broken", "--file", "src/app.py")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", *flags)
+        return out.split()[1]
+
+    def _task_bytes(self):
+        path = os.path.join(self.root, ".ai-team", "tasks", "%s.json" % self.task()["task"])
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def test_an_open_orchestrator_ticket_denies_the_implementer_launch_naming_the_ticket_and_the_two_steps(self):
+        ticket = self._bounded_with_open_implementer("--by", "orchestrator", "--word", "hazlo tú")
+        before = self._task_bytes()
+        _, out, _ = self.ai("hook", "pre-tool-use", stdin=self._payload("organic-implementer"))
+        decision = self._decision(out)
+        self.assertEqual(decision["permissionDecision"], "deny")
+        reason = decision["permissionDecisionReason"]
+        self.assertIn(ticket, reason)
+        self.assertIn("settle %s --outcome blocked" % ticket, reason)
+        self.assertIn(".ai-team/implementations/", reason)
+        self.assertIn("acquire implementer --phase 1 --by agent --word", reason)
+        self.assertLess(reason.index("settle %s" % ticket), reason.index("--by agent"))
+        self.assertNotIn("You (the orchestrator) run these commands yourself", reason)  # it informs, with no order preamble
+        self.assertEqual(self._task_bytes(), before)  # the hook writes nothing
+
+    def test_an_open_orchestrator_ticket_still_authorises_nothing_for_another_agent_kind(self):
+        self._bounded_with_open_implementer("--by", "orchestrator", "--word", "hazlo tú")
+        _, out, _ = self.ai("hook", "pre-tool-use", stdin=self._payload("organic-reviewer"))
+        self.assertEqual(self._decision(out)["permissionDecision"], "deny")
+        self.assertNotIn("is the orchestrator's", self._decision(out)["permissionDecisionReason"])
+
+    def test_an_open_agent_ticket_and_a_ticket_without_by_authorise_the_launch_as_today(self):
+        ticket = self._bounded_with_open_implementer()
+        _, out, _ = self.ai("hook", "pre-tool-use", stdin=self._payload("organic-implementer"))
+        self.assertEqual(out, "")
+        task = self.task()
+        task["tickets"][-1].pop("by", None)  # a task written before the route existed
+        with open(os.path.join(self.root, ".ai-team", "tasks", "%s.json" % task["task"]), "w") as handle:
+            json.dump(task, handle)
+        self.assertNotIn("by", self.ticket_by_id(ticket))
+        _, out, _ = self.ai("hook", "pre-tool-use", stdin=self._payload("organic-implementer"))
+        self.assertEqual(out, "")
+
+    def test_status_names_the_implement_card_while_the_orchestrators_ticket_is_open(self):
+        self._bounded_with_open_implementer("--by", "orchestrator", "--word", "hazlo tú")
+        _, out, _ = self.ai("status")
+        self.assertIn("Card: implement", out)
+        _, out, _ = self.ai("hook", "session-start", stdin=json.dumps({"cwd": self.root}))
+        self.assertIn("Card: implement", out)
+
 
 class TierOnlyRises(ProjectCase):
     """S2: once a lens ticket of the phase exists, or the phase is past its first attempt, `tier`
@@ -1483,8 +1535,8 @@ class TierOnlyRises(ProjectCase):
 
 class OrchestratorSettle(ProjectCase):
     """The settle of an implementer ticket whose `by` is `orchestrator` (D5, D6, D7, D8, D10, S3, S5, S7, D25,
-    D35). No verb issues such a ticket yet: a test issues an ordinary one and writes `by` into the task JSON, as
-    the machine will. A ticket without `by` reads as the agent's, so every other test of this file is that case."""
+    D35). The ticket is issued by `acquire implementer --by orchestrator --word`, as the user's word does. A
+    ticket without `by` reads as the agent's, so every other test of this file is that case."""
 
     SETTLE = ("--outcome", "ok", "--model", "opus")
 
@@ -1497,14 +1549,14 @@ class OrchestratorSettle(ProjectCase):
             json.dump(task, handle)
 
     def acquire(self, by="orchestrator"):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        """Issues the ticket the way the user's word does (`--by <route> --word`); `by=None` is a ticket from before
+        the route existed: the agent's, with the field removed from the JSON."""
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", by or "agent", "--word", "the user's words")
         ticket_id = out.split()[1]
-        task = self.task()
         if by is None:
+            task = self.task()
             task["tickets"][-1].pop("by", None)
-        else:
-            task["tickets"][-1]["by"] = by
-        self.write_task(task)
+            self.write_task(task)
         return ticket_id
 
     def note_path(self, ticket_id):
@@ -2124,6 +2176,479 @@ class OrchestratorSettle(ProjectCase):
         _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
         self.assertNotIn("\x1b", out)
         self.assertEqual(len([line for line in out.splitlines() if line.startswith("check `")]), 1)
+
+
+class RouteInForce(ProjectCase):
+    """D2, D13, S6: a task's route is the `by` of its latest implementer ticket; naming the other route carries the
+    user's words, stored on the ticket; `status` prints the route and the words that set it. Until the default
+    changes, a task with no implementer ticket is on the agent's route."""
+
+    WORD = "hazlo tú"
+
+    def bounded(self):
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", "true",
+                "--failure", "never green when the shell is broken")
+
+    def large(self):
+        design = self.write(".ai-team/designs/2026-09-05-demo.md", DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        self.ai("design", "approve", design)
+        self.ai("plan", "generate", "--scope-skipped", "covered by the map")
+
+    def acquire(self, *flags, expect=0):
+        return self.ai("acquire", "implementer", "--phase", "1", *flags, expect=expect)
+
+    def blocked(self, ticket_id, by):
+        if by == "orchestrator":
+            note = self.write(".ai-team/implementations/%s-phase-1-attempt-%d.md" % (self.task()["task"], self.ticket_by_id(ticket_id)["attempt"]), "note\n")
+            self.ai("settle", ticket_id, "--outcome", "blocked", "--model", "opus", "--report", note)
+        else:
+            self.ai("settle", ticket_id, "--outcome", "blocked", "--model", "sonnet")
+
+    def check_the_default_route(self):
+        _, out, _ = self.ai("status")
+        self.assertIn("Route: agent (the default; no implementer ticket yet)", out)
+        self.assertIn("Card: delegate", out)
+        _, out, _ = self.acquire()
+        ticket = self.task()["tickets"][-1]
+        self.assertEqual(ticket["by"], "agent")
+        self.assertNotIn("by_word", ticket)
+        self.assertIn("fresh implementer", out)
+
+    def test_a_bounded_task_with_no_implementer_ticket_is_on_the_agents_route(self):
+        self.bounded()
+        self.check_the_default_route()
+
+    def test_a_large_task_with_no_implementer_ticket_is_on_the_agents_route(self):
+        self.large()
+        self.check_the_default_route()
+
+    def test_a_bounded_task_with_an_agent_attempt_1_and_no_flag_gets_an_agent_attempt_2(self):
+        self.bounded()
+        self.acquire()
+        self.blocked("t1", "agent")
+        _, out, _ = self.acquire()
+        self.assertEqual(self.task()["tickets"][-1]["by"], "agent")
+        self.assertIn("resume the attempt-1 implementer", out)
+
+    def check_the_other_route_carries_the_words(self):
+        before = self.task()
+        _, _, err = self.acquire("--by", "orchestrator", expect=1)
+        self.assertIn("--word", err)
+        self.assertIn("the route in force is `agent`", err)
+        self.assertEqual(self.task(), before)  # a refusal writes nothing
+        _, _, err = self.acquire("--by", "orchestrator", "--word", "   ", expect=2)
+        self.assertIn("--word", err)
+        _, _, err = self.acquire("--by", "orchestrator", "--word", "ok\x1b[2J", expect=2)
+        self.assertIn("printable", err)
+        self.assertEqual(self.task(), before)
+        self.acquire("--by", "orchestrator", "--word", self.WORD)
+        ticket = self.task()["tickets"][-1]
+        self.assertEqual((ticket["by"], ticket["by_word"]), ("orchestrator", self.WORD))
+
+    def test_by_orchestrator_on_a_bounded_task_carries_the_users_words_or_is_refused(self):
+        self.bounded()
+        self.check_the_other_route_carries_the_words()
+
+    def test_by_orchestrator_on_a_large_task_without_words_is_refused(self):
+        self.large()
+        self.check_the_other_route_carries_the_words()
+
+    def test_the_agents_route_is_named_without_words_when_it_is_the_route_in_force(self):
+        self.bounded()
+        self.acquire("--by", "agent")  # the route in force already: no words are needed
+        self.assertNotIn("by_word", self.task()["tickets"][-1])
+
+    def test_a_flagless_acquire_follows_the_route_in_force_and_back_to_the_agent_needs_the_words(self):
+        self.bounded()
+        self.acquire("--by", "orchestrator", "--word", self.WORD)
+        self.blocked("t1", "orchestrator")
+        _, out, _ = self.acquire()
+        self.assertEqual(self.task()["tickets"][-1]["by"], "orchestrator")
+        self.assertNotIn("by_word", self.task()["tickets"][-1])
+        self.blocked("t2", "orchestrator")
+        _, _, err = self.acquire("--by", "agent", expect=1)
+        self.assertIn("--by agent --word", err)
+        self.assertEqual(self.task()["phases"][0]["attempts"], 2)
+        _, out, _ = self.acquire("--by", "agent", "--word", "delega")
+        ticket = self.task()["tickets"][-1]
+        self.assertEqual((ticket["by"], ticket["by_word"], ticket["attempt"]), ("agent", "delega", 3))
+        self.assertIn("fresh implementer", out)
+        self.assertNotIn("resume the attempt", out)
+
+    def test_word_without_by_and_by_on_another_kind_are_refused(self):
+        self.bounded()
+        _, _, err = self.acquire("--word", self.WORD, expect=1)
+        self.assertIn("--word goes with --by", err)
+        self.acquire()
+        self.ai("settle", "t1", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, _, err = self.ai("acquire", "reviewer", "--phase", "1", "--by", "agent", expect=1)
+        self.assertIn("belong to `acquire implementer`", err)
+        self.ai("acquire", "reviewer", "--phase", "1", "--by", "bogus", expect=2)  # argparse: not a route
+
+    def test_status_prints_the_route_and_the_words_that_set_it_to_a_fresh_process(self):
+        self.bounded()
+        self.acquire("--by", "orchestrator", "--word", self.WORD)
+        self.blocked("t1", "orchestrator")
+        self.acquire()  # follows the route: its own ticket holds no words
+        _, out, _ = self.ai("status")
+        self.assertIn('Route: orchestrator · set on the user\'s words: "%s"' % self.WORD, out)
+        _, out, _ = self.ai("status", "--json")
+        self.assertEqual(json.loads(out)["route"], {"by": "orchestrator", "word": self.WORD})
+        _, out, _ = self.ai("hook", "session-start", stdin=json.dumps({"cwd": self.root}))
+        self.assertIn("Route: orchestrator", out)
+
+    def test_a_stored_words_line_prints_as_one_bounded_line(self):
+        self.bounded()
+        self.acquire("--by", "orchestrator", "--word", self.WORD)
+        task = self.task()
+        task["tickets"][-1]["by_word"] = "line one\nINJECT: line two \x1b[2J" + "y" * 3000
+        with open(os.path.join(self.root, ".ai-team", "tasks", "%s.json" % task["task"]), "w") as handle:
+            json.dump(task, handle)
+        _, out, _ = self.ai("status")
+        self.assertFalse(any(line.startswith("INJECT") for line in out.splitlines()))
+        self.assertNotIn("\x1b", out)
+        route = [line for line in out.splitlines() if line.startswith("Route:")]
+        self.assertEqual(len(route), 1)
+        self.assertLess(len(route[0]), 300)
+
+    def test_a_ticket_without_by_reads_as_the_agents_route_in_the_hint_the_status_and_the_card(self):
+        self.bounded()
+        self.acquire()
+        task = self.task()
+        task["tickets"][-1].pop("by", None)
+        with open(os.path.join(self.root, ".ai-team", "tasks", "%s.json" % task["task"]), "w") as handle:
+            json.dump(task, handle)
+        self.ai("settle", "t1", "--outcome", "blocked", "--model", "sonnet")
+        _, out, _ = self.ai("status")
+        self.assertIn("Route: agent", out)
+        self.assertIn("Card: delegate", out)
+        _, out, _ = self.acquire()  # a ticket without `by` is the agent's: attempt 2 resumes it
+        self.assertIn("resume the attempt-1 implementer", out)
+        self.assertEqual(self.task()["tickets"][-1]["by"], "agent")
+
+    def test_the_card_line_follows_the_route_and_the_open_ticket(self):
+        self.bounded()
+        self.assertIn("Card: delegate", self.ai("status")[1])
+        self.acquire()
+        self.assertIn("Card: ingest", self.ai("status")[1])
+        self.ai("settle", "t1", "--outcome", "blocked", "--model", "sonnet")
+        self.assertIn("Card: delegate", self.ai("status")[1])
+        self.acquire("--by", "orchestrator", "--word", self.WORD)
+        self.assertIn("Card: implement", self.ai("status")[1])  # the open ticket is the orchestrator's
+        self.blocked("t2", "orchestrator")
+        self.assertIn("Card: implement", self.ai("status")[1])  # the next step is a ticket and the route is the orchestrator's
+        self.acquire("--by", "agent", "--word", "delega")
+        self.assertIn("Card: ingest", self.ai("status")[1])
+
+
+class OrchestratorTicket(ProjectCase):
+    """What `acquire implementer --by orchestrator` issues (D1, D3, D4, D9, D41, D42): the ticket, the line that says how
+    the attempt is worked, the shared attempt counter and the refusal on a tree git cannot fingerprint."""
+
+    WORD = "hazlo tú"
+
+    def begin(self):
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", "true",
+                "--failure", "never green when the shell is broken")
+
+    def acquire(self, by="orchestrator", expect=0):
+        return self.ai("acquire", "implementer", "--phase", "1", "--by", by, "--word", self.WORD, expect=expect)
+
+    def note(self, ticket_id):
+        ticket = self.ticket_by_id(ticket_id)
+        return self.write(".ai-team/implementations/%s-phase-%d-attempt-%d.md" % (self.task()["task"], ticket["phase"], ticket["attempt"]),
+                          "decisions: none\nscenarios not demonstrated: none\nrisks: none\n")
+
+    def settle_blocked(self, ticket_id, by):
+        if by == "orchestrator":
+            self.ai("settle", ticket_id, "--outcome", "blocked", "--model", "opus", "--report", self.note(ticket_id))
+        else:
+            self.ai("settle", ticket_id, "--outcome", "blocked", "--model", "sonnet")
+
+    def unreadable_file(self, name="locked.py"):
+        path = os.path.join(self.root, "src", name)
+        with open(path, "w") as handle:
+            handle.write("x = 1\n")
+        os.chmod(path, 0o000)
+        self.addCleanup(lambda: os.path.exists(path) and os.chmod(path, 0o644))
+        return path
+
+    # --- D1, D41 ---------------------------------------------------------------------
+    def test_each_route_stores_by_and_the_words_and_only_the_orchestrators_holds_the_tree_of_its_issue(self):
+        self.begin()
+        _, out, _ = self.acquire("orchestrator")
+        orchestrator = self.task()["tickets"][-1]
+        self.assertEqual((orchestrator["by"], orchestrator["by_word"]), ("orchestrator", self.WORD))
+        self.assertEqual(orchestrator["issue_tree"], self.task()["phases"][0]["baseline"])
+        self.assertIn("issued: implementer phase 1 attempt 1 by orchestrator", out)
+        self.settle_blocked("t1", "orchestrator")
+        self.acquire("agent")
+        agent = self.task()["tickets"][-1]
+        self.assertEqual((agent["by"], agent["by_word"]), ("agent", self.WORD))
+        self.assertNotIn("issue_tree", agent)
+
+    def test_an_agents_acquire_runs_no_extra_fingerprint_and_an_orchestrators_runs_one(self):
+        from unittest import mock
+        from ai_team import worktree
+        from ai_team.machine import Machine
+        from ai_team.store import Store
+        self.begin()
+        self.acquire("agent")
+        self.settle_blocked("t1", "agent")  # attempt 1 recorded the baseline
+        machine = Machine(Store(self.root))
+        with mock.patch.object(worktree, "fingerprint", wraps=worktree.fingerprint) as fingerprint:
+            machine.acquire(machine.store.current(), "implementer", 1, by="agent")
+            self.assertEqual(fingerprint.call_count, 0)
+        self.settle_blocked("t2", "agent")
+        with mock.patch.object(worktree, "fingerprint", wraps=worktree.fingerprint) as fingerprint:
+            machine.acquire(machine.store.current(), "implementer", 1, by="orchestrator", word=self.WORD)
+            self.assertEqual(fingerprint.call_count, 1)
+
+    # --- D42 -------------------------------------------------------------------------
+    def test_a_tree_git_cannot_fingerprint_refuses_the_orchestrators_ticket_and_writes_nothing(self):
+        self.begin()
+        self.unreadable_file()
+        before = self.task()
+        _, _, err = self.acquire(expect=1)
+        self.assertIn("cannot fingerprint", err)
+        self.assertIn("git reports", err)
+        self.assertIn("make every file readable", err)
+        self.assertIn("ai-team acquire implementer --phase 1", err)
+        self.assertEqual(self.task(), before)
+        self.assertEqual(self.task()["phases"][0]["attempts"], 0)
+        self.assertNotIn("baseline", self.task()["phases"][0])
+        self.acquire("agent")  # the agent's route never needed the tree
+
+    def test_a_directory_that_is_not_a_repository_refuses_naming_git_init(self):
+        self.begin()
+        os.rename(os.path.join(self.root, ".git"), os.path.join(self.root, ".git-off"))
+        _, _, err = self.acquire(expect=1)
+        self.assertIn("git -C", err)
+        self.assertIn("init", err)
+        self.assertIn("not a git repository", err)
+        self.assertEqual(self.task()["tickets"], [])
+
+    def test_a_repository_with_no_commit_is_told_to_make_its_first_commit(self):
+        self.begin()
+        self.write(".git/HEAD", "ref: refs/heads/gone\n")
+        _, _, err = self.acquire(expect=1)
+        self.assertIn("first commit", err)
+        self.assertNotIn("readable", err)
+
+    def test_a_file_name_holding_a_control_character_prints_no_raw_control_character(self):
+        self.begin()
+        path = os.path.join(self.root.encode(), b"src", b"bell\x07name\x1b[2Jx.py")
+        with open(path, "wb") as handle:
+            handle.write(b"x = 1\n")
+        os.chmod(path, 0o000)
+        self.addCleanup(os.chmod, path, 0o644)
+        _, _, err = self.acquire(expect=1)
+        self.assertIn("cannot fingerprint", err)
+        self.assertEqual([c for c in err if not c.isprintable() and c != "\n"], [], err)
+
+    # --- D43: a phase with no baseline gets the tree of the last commit at an orchestrator's acquire ---
+    def baseless_phase(self):
+        """An agent's first attempt on a tree git cannot fingerprint, settled blocked: the phase holds no baseline, the file is readable again."""
+        self.begin()
+        path = self.unreadable_file()
+        self.acquire("agent")
+        self.assertNotIn("baseline", self.task()["phases"][0])
+        self.ai("settle", "t1", "--outcome", "blocked", "--model", "sonnet")
+        os.chmod(path, 0o644)
+        os.remove(path)
+
+    def head_tree(self):
+        import subprocess
+        return subprocess.run(["git", "-C", self.root, "rev-parse", "HEAD^{tree}"], capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_the_orchestrators_ticket_on_a_baseless_phase_records_the_last_commits_tree_and_refuses_an_unplanned_file(self):
+        self.baseless_phase()
+        self.write("src/unplanned.py", "x = 1\n")
+        _, out, _ = self.acquire("orchestrator")
+        self.assertEqual(self.task()["phases"][0]["baseline"], self.head_tree())
+        lines = [line for line in out.splitlines() if "had no baseline" in line]
+        self.assertEqual(len(lines), 1, out)
+        self.assertIn("last commit", lines[0])
+        self.write("src/app.py", "VALUE = 2\n")
+        note = self.note("t2")
+        _, _, err = self.ai("settle", "t2", "--outcome", "ok", "--model", "opus", "--report", note, expect=1)
+        self.assertIn("src/unplanned.py", err)
+        self.assertNotIn("src/app.py", err)
+        self.assertIn("plan amend --phase 1 --file", err)
+        self.assertIsNone(self.ticket_by_id("t2")["settled_at"])
+
+    def test_with_only_expected_files_touched_it_settles_and_the_lens_lists_what_differs_from_the_last_commit(self):
+        self.baseless_phase()
+        self.acquire("orchestrator")
+        self.write("src/app.py", "VALUE = 2\n")
+        self.ai("settle", "t2", "--outcome", "ok", "--model", "opus", "--report", self.note("t2"))
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("src/app.py", out)
+
+    def test_a_phase_that_holds_a_baseline_keeps_it_at_the_orchestrators_acquire(self):
+        self.begin()
+        self.acquire("agent")
+        baseline = self.task()["phases"][0]["baseline"]
+        self.write("src/early.py", "x = 1\n")  # a first attempt's work: the baseline is not the last commit's tree
+        self.ai("settle", "t1", "--outcome", "blocked", "--model", "sonnet")
+        _, out, _ = self.acquire("orchestrator")
+        self.assertEqual(self.task()["phases"][0]["baseline"], baseline)
+        self.assertNotIn("had no baseline", out)
+
+    def test_an_agents_ticket_on_a_baseless_phase_records_no_late_baseline(self):
+        self.baseless_phase()
+        _, out, _ = self.acquire("agent")
+        self.assertNotIn("baseline", self.task()["phases"][0])
+        self.assertNotIn("had no baseline", out)
+        _, out, _ = self.ai("settle", "t2", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.assertIn("no baseline recorded for phase 1: changed paths not listed", out)
+
+    def test_a_repository_whose_head_cannot_be_read_refuses_before_any_baseline_is_recorded(self):
+        self.baseless_phase()
+        self.write(".git/HEAD", "ref: refs/heads/gone\n")
+        _, _, err = self.acquire("orchestrator", expect=1)
+        self.assertIn("first commit", err)
+        self.assertNotIn("baseline", self.task()["phases"][0])
+        self.assertEqual(len(self.task()["tickets"]), 1)
+
+    # --- D44: the issued line names the route only for the orchestrator -----------------
+    def test_the_issued_line_names_the_route_for_an_orchestrators_ticket_only(self):
+        self.begin()
+        _, out, _ = self.acquire("agent")
+        self.assertEqual(out.splitlines()[0], "ticket t1 issued: implementer phase 1 attempt 1")
+        self.settle_blocked("t1", "agent")
+        _, out, _ = self.acquire("orchestrator")
+        self.assertEqual(out.splitlines()[0], "ticket t2 issued: implementer phase 1 attempt 2 by orchestrator")
+
+    # --- the words: the refusal names the cause that applies --------------------------------
+    def test_a_word_with_a_non_printable_character_is_refused_naming_it_escaped_and_not_the_length(self):
+        self.begin()
+        for word in ("hazlo\u200b t\u00fa", "a\u202eb"):
+            _, _, err = self.ai("acquire", "implementer", "--phase", "1", "--by", "orchestrator", "--word", word, expect=2)
+            self.assertIn("not printable", err)
+            self.assertRegex(err, r"\\u(200b|202e)")
+            self.assertNotIn("characters (got", err)
+        _, _, err = self.ai("acquire", "implementer", "--phase", "1", "--by", "orchestrator", "--word", "x" * 201, expect=2)
+        self.assertIn("at most 200 characters (got 201)", err)
+        self.assertEqual(self.task()["tickets"], [])
+        self.ai("settle", "t1", "--outcome", "ok", "--model", "m", expect=1)  # nothing was issued
+        self.acquire("agent")
+        self.settle_blocked("t1", "agent")
+        _, _, err = self.ai("tier", "0", "--phase", "1", "--reason", "docs", "--word", "no\u200breview", expect=2)
+        self.assertIn("not printable", err)
+
+    # --- D3 --------------------------------------------------------------------------
+    def test_both_routes_raise_one_counter_and_the_seventh_attempt_is_denied(self):
+        self.begin()
+        routes = ["orchestrator", "agent", "agent", "agent", "agent", "orchestrator"]
+        for number, by in enumerate(routes, start=1):
+            self.acquire(by)
+            self.assertEqual(self.task()["phases"][0]["attempts"], number)
+            self.settle_blocked("t%d" % number, by)
+        _, _, err = self.acquire("agent", expect=1)
+        self.assertIn("6 attempts", err)
+        _, _, err = self.ai("acquire", "implementer", "--phase", "1", expect=1)
+        self.assertIn("6 attempts", err)
+        self.assertEqual(len(self.task()["tickets"]), 6)
+
+    # --- D4 --------------------------------------------------------------------------
+    def test_the_printed_line_says_how_each_attempt_is_worked(self):
+        self.begin()
+        _, out, _ = self.acquire("orchestrator")  # attempt 1
+        match = [line for line in out.splitlines() if "you implement this phase yourself" in line]
+        self.assertEqual(len(match), 1, out)
+        card = match[0].split("read the card ")[1].split(",")[0]
+        self.assertTrue(os.path.isfile(card), card)
+        self.assertEqual(os.path.basename(card), "implement.md")
+        self.settle_blocked("t1", "orchestrator")
+        _, out, _ = self.acquire("agent")  # orchestrator -> agent: nothing to resume
+        self.assertIn("attempt 2: fresh implementer (sonnet)", out)
+        self.assertIn("orchestrator's", out)
+        self.assertNotIn("resume the attempt", out)
+        self.settle_blocked("t2", "agent")
+        _, out, _ = self.acquire("agent")  # agent -> agent: the attempt-2 agent is resumed, not an attempt-1 one that never existed
+        self.assertIn("attempt 3: resume the attempt-2 implementer", out)
+        self.settle_blocked("t3", "agent")
+        _, out, _ = self.acquire("orchestrator")  # agent -> orchestrator
+        self.assertIn("attempt 4: you implement this phase yourself", out)
+        self.assertNotIn("SendMessage", out)
+        self.settle_blocked("t4", "orchestrator")
+        _, out, _ = self.acquire("agent")  # an agent after the orchestrator at attempt 5: fresh, stronger
+        self.assertIn("attempt 5: fresh implementer on the stronger model (opus)", out)
+
+    def test_an_agent_after_an_agent_resumes_the_attempt_1_implementer(self):
+        self.begin()
+        self.acquire("agent")
+        self.settle_blocked("t1", "agent")
+        _, out, _ = self.acquire("agent")
+        self.assertIn("attempt 2: resume the attempt-1 implementer (SendMessage)", out)
+
+    def test_the_allowed_list_hints_the_route_in_force(self):
+        self.begin()
+        self.assertIn("fresh implementer (sonnet)", self.ai("status")[1])
+        self.acquire("orchestrator")
+        self.settle_blocked("t1", "orchestrator")
+        _, out, _ = self.ai("status")
+        self.assertIn("you implement this phase yourself", out)
+
+    def test_the_settle_line_of_an_orchestrators_ticket_names_the_note_and_offers_no_figures(self):
+        self.begin()
+        _, out, _ = self.acquire("orchestrator")
+        line = [line for line in out.splitlines() if line.startswith("settle with:")][0]
+        self.assertIn("--report .ai-team/implementations/", line)
+        self.assertNotIn("--tokens", line)
+        _, _, err = self.acquire("agent", expect=1)  # the ticket is still open
+        self.assertIn("is open", err)
+
+    # --- D9: the lens gates read it as the phase's implementer ticket -----------------
+    def test_a_bounded_flow_on_the_orchestrators_route_reviews_commits_and_closes(self):
+        self.begin()
+        _, out, _ = self.acquire("orchestrator")
+        self.write("src/app.py", "VALUE = 2\n")
+        self.ai("settle", "t1", "--outcome", "ok", "--model", "opus", "--report", self.note("t1"))
+        self.assertIn("Card: review", self.ai("status")[1])
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("group_files", out)
+        self.assertIn("check `true`: expected exit 0, exit 0", out)
+        self.assertIn(".ai-team/implementations/", out)
+        self.write("src/app.py", "VALUE = 3\n")  # the tree moves while the lens is open
+        report = self.write(".ai-team/reviews/t2.md", receipt_block(full_receipt(tier=1)))
+        lens = ("settle", "t2", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1", "--report", report)
+        _, _, err = self.ai(*lens, expect=1)
+        self.assertIn("working tree changed", err)
+        self.write("src/app.py", "VALUE = 2\n")
+        self.ai(*lens)
+        self.ai("commit-check", "--phase", "1")
+        self.ai("phase", "done", "1", "--commit", self.head)
+        _, out, _ = self.ai("close")
+        self.assertNotIn("holds no figures: `ai-team figures t1", out)
+
+    def test_an_all_agent_flow_passes_by_and_the_words_once_and_no_flag_afterwards(self):
+        self.begin()
+        self.acquire("agent")
+        self.ai("settle", "t1", "--outcome", "blocked", "--model", "sonnet")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        self.assertEqual(self.task()["tickets"][-1]["by"], "agent")
+        self.assertIn("resume the attempt-1 implementer", out)
+        self.ai("settle", "t2", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
+        self.ai("tier", "0", "--phase", "1", "--reason", "docs only")
+        self.ai("commit-check", "--phase", "1")
+
+    # --- S9: the card the hint names ships with the route ------------------------------
+    def test_the_card_states_the_rules_of_the_route(self):
+        from ai_team.machine import CARDS_DIR
+        with open(os.path.join(CARDS_DIR, "implement.md"), encoding="utf-8") as handle:
+            card = handle.read()
+        self.assertLessEqual(len(card.splitlines()), 60)
+        for phrase in ("plan amend --phase", "--report .ai-team/implementations/", "ai-team tier 0 --phase", "review off",
+                       "--by agent --word", "ruling", "yes", "check-timeout", "no account of the conversation"):
+            self.assertIn(phrase, card)
 
 
 if __name__ == "__main__":
