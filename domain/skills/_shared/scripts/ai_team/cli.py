@@ -15,11 +15,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ai_team import engram, hook  # noqa: E402
 from ai_team.debt import fix as debt_fix  # noqa: E402
 from ai_team.design import append_decisions, approve as approve_design, design_problems, load_design  # noqa: E402
-from ai_team.machine import Machine, TICKET_KINDS, WORD_LIMIT, one_line  # noqa: E402
+from ai_team.machine import LENS_KINDS, Machine, TICKET_KINDS, printable_word  # noqa: E402
 from ai_team.config import load_config  # noqa: E402
 from ai_team.calibration import DEFAULT_TIMEOUT_S, calibrate_by_running  # noqa: E402
 from ai_team.plan import (  # noqa: E402
-    amend, amend_decisions, build_inline_plan, build_plan, load_plan, load_scope_report, render_phase, render_plan, write_text,
+    amend, amend_decisions, build_inline_plan, build_plan, load_plan, load_scope_report, nfc_notes, render_phase, render_plan, write_text,
 )
 from ai_team.receipt import validate_report  # noqa: E402
 from ai_team.store import AI_TEAM_DIR, MachineError, Store, find_root  # noqa: E402
@@ -137,6 +137,7 @@ def cmd_design_amend(args):
     if not task.get("plan"):
         raise MachineError("task %s has no plan -- `ai-team plan generate` first; before the plan, edit the design file itself" % task["task"])
     files = [path.strip() for path in args.file or []]
+    given = list(files)
     no_files = args.no_files.strip() if args.no_files is not None else None
     if bool(files) == (no_files is not None):
         raise MachineError("design amend takes exactly one of `--file <path>` (one flag per file the decision makes the phase touch) "
@@ -146,17 +147,22 @@ def cmd_design_amend(args):
     decisions = [text.strip() for text in args.decision]
     if any(not text or "\n" in text for text in decisions):
         raise MachineError("each --decision must be one non-empty line of text -- pass `--decision \"<one line>\"`, one flag per decision")
-    machine_phase = Machine(store).phase(task, args.phase)
+    machine = Machine(store)
+    machine_phase = machine.phase(task, args.phase)
     plan = load_plan(store.abs(task["plan"]))
     phase = amend_decisions(plan, args.phase, args.reason, decisions, files, no_files, load_config(store.root))
+    files = phase["amendments"][-1]["files"]  # the declared paths as the plan stores them
     append_decisions(store.abs(task["design"]), decisions)
-    write_text(store.abs(task["plan"]), render_plan(plan))
-    machine_phase["amendments"].append({"at": phase["amendments"][-1]["at"], "reason": args.reason, "decisions": decisions,
-                                         "files": files, "no_files": no_files})
+    # the task JSON entry is written no later than the plan: a lens reads the amendment from the JSON
+    machine_phase["amendments"].append({"at": phase["amendments"][-1]["at"], "reason": phase["amendments"][-1]["reason"], "decisions": decisions,
+                                         "files": files, "no_files": no_files, "ticket": machine.open_ticket_id(task, args.phase)})
     store.save(task)
+    write_text(store.abs(task["plan"]), render_plan(plan))
     print("design %s amended with %d decision%s for phase %d, %s (re-run `ai-team phase extract %d`)" % (
         task["design"], len(decisions), "" if len(decisions) == 1 else "s", args.phase,
         "%d file%s declared" % (len(files), "" if len(files) == 1 else "s") if files else "no files: " + no_files, args.phase))
+    for note in nfc_notes(given):
+        print("  ! " + note)
     return 0
 
 
@@ -255,10 +261,14 @@ def cmd_plan_amend(args):
     plan = load_plan(store.abs(task["plan"]))
     phase, notes = amend(plan, args.phase, args.reason, args.file or [], _paired_checks(args), _runner(store, args),
                         load_config(store.root))
-    write_text(store.abs(task["plan"]), render_plan(plan))
-    Machine(store).phase(task, args.phase)["amendments"].append({"at": phase["amendments"][-1]["at"], "reason": args.reason})
+    machine = Machine(store)
+    entry = phase["amendments"][-1]
+    # the task JSON entry (files and the open ticket) is written no later than the plan: a lens reads it from the JSON
+    machine.phase(task, args.phase)["amendments"].append(
+        {"at": entry["at"], "reason": entry["reason"], "files": entry["files"], "ticket": machine.open_ticket_id(task, args.phase)})
     store.save(task)
-    print("phase %d amended: %s (re-run `ai-team phase extract %d`)" % (args.phase, args.reason, args.phase))
+    write_text(store.abs(task["plan"]), render_plan(plan))
+    print("phase %d amended: %s (re-run `ai-team phase extract %d`)" % (args.phase, entry["reason"], args.phase))
     for note in notes:
         print("  ! " + note)
     return 0
@@ -291,7 +301,7 @@ def cmd_tier(args):
     phase = Machine(store).declare_tier(task, args.phase, args.tier, args.reason, args.word)
     print("phase %d: tier %d (%s)" % (args.phase, phase["tier"], phase["tier_reason"]))
     if phase["tier"] == 0 and phase.get("tier_word"):
-        print("review off on the user's word: \"%s\" -- stored on the phase; `commit-check` will say so" % one_line(phase["tier_word"])[:WORD_LIMIT])
+        print("review off on the user's word: \"%s\" -- stored on the phase; `commit-check` will say so" % printable_word(phase["tier_word"]))
     return 0
 
 
@@ -307,6 +317,9 @@ def cmd_acquire(args):
     hint = machine.attempt_hint(task, ticket)
     if hint:
         print(hint)
+    if ticket["kind"] in LENS_KINDS:
+        for scope_line in machine.lens_scope_lines(task, ticket):
+            print(scope_line)
     print("settle with: ai-team settle %s --outcome <ok|warning|needs_input|blocked|failed|infra-death> --model <m> [--tokens <n> --tool-uses <n> --duration <s>]%s"
           % (ticket["id"], " --report <path.md>" if ticket["kind"] in ("reviewer", "security-audit", "scout-scope", "scout-map") else ""))
     return 0

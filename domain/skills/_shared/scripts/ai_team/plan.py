@@ -5,11 +5,83 @@ implementer's input from that object.
 """
 
 import os
+import unicodedata
 
 from ai_team.calibration import check_line, demotion_question, is_calibrated, state_note, validate_check, validate_scope_checks
 from ai_team.config import mirror_path, required_mirror_rules
 from ai_team.fenced import load_json_block, render_json_block
 from ai_team.store import MachineError, atomic_write, utc_now
+from ai_team.worktree import display, normalize
+
+
+DECLARATION_RULE = "`--file` takes a project-relative file path, or a directory path ending in `/` (for example `migrations/`)"
+GLOB_CHARS = "*?"
+
+
+def declared_path(entry):
+    """One file declaration (`plan amend --file`, `design amend --file`, `plan generate --file`) in the
+    spelling the plan stores: no leading `./`, NFC, no empty or `.` segment. Printable characters
+    only (a newline or control character would become a line of the plan and the phase file the
+    implementer reads as its instructions). A glob (`*` or `?`; the machine matches paths exactly and
+    never expands), a `..` segment, an absolute path, an entry that covers the whole project (`.`,
+    `./`, `/`), a segment named `.git` in any letter case at any depth, and the machine's ledger
+    (`.ai-team/` itself and what lies under `.ai-team/tasks/` and `.ai-team/plans/`) are refused,
+    each naming the narrower form. Other files under `.ai-team/` stay declarable."""
+    text = entry if isinstance(entry, str) else ""
+    shown = "`%s`" % (text if text.isprintable() else display(text)) if text.strip() else "an empty path"
+    if not text.strip():
+        raise MachineError("%s is not a file declaration. %s" % (shown, DECLARATION_RULE))
+    if not text.isprintable():
+        raise MachineError("%s holds a newline or a control character -- name the file with printable characters only. %s"
+                           % (shown, DECLARATION_RULE))
+    if text.startswith("/"):
+        raise MachineError("%s is an absolute path -- give it relative to the project root. %s" % (shown, DECLARATION_RULE))
+    if any(char in text for char in GLOB_CHARS):
+        raise MachineError("%s is a glob, and the machine matches declared paths exactly -- name the file, or a directory "
+                           "ending in `/`. %s" % (shown, DECLARATION_RULE))
+    normalized = normalize(text)
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise MachineError("%s leaves the project -- name a path inside it. %s" % (shown, DECLARATION_RULE))
+    if not parts:
+        raise MachineError("%s covers the whole project -- name the files, or a narrower directory ending in `/`. %s" % (shown, DECLARATION_RULE))
+    lowered = [part.lower() for part in parts]
+    if ".git" in lowered or lowered[0] == ".ai-team" and (len(parts) == 1 or lowered[1] in ("tasks", "plans")):
+        raise MachineError("%s is not project content (git's own directory, or the machine's tasks and plans) -- name the project's "
+                           "files; other files under `.ai-team/` (`.ai-team/config.yaml`) can be declared. %s" % (shown, DECLARATION_RULE))
+    return "/".join(parts) + ("/" if normalized.endswith("/") else "")
+
+
+def printable_line(text):
+    """`text` as one printable line: whitespace runs, newlines included, collapse to one space and every
+    non-printable character is written as its escape. The sink of the generator: every text `render_plan`
+    and `render_phase` write passes it, so no text a report or a flag supplies can become a line of its own
+    (a heading, a fence) in a file the next implementer reads as its instructions."""
+    out = []
+    for char in " ".join(str(text).split()):
+        out.append(char if char.isprintable() else char.encode("unicode_escape").decode("ascii"))
+    return "".join(out)
+
+
+def declared_reason(reason):
+    """A typed `--reason` is one printable line; anything else is refused naming what to pass."""
+    if not isinstance(reason, str) or not reason.strip() or not reason.isprintable():
+        raise MachineError("--reason is one printable line saying why (no newline, tab or control character) -- "
+                           "pass `--reason \"<why, on one line>\"`")
+    return reason.strip()
+
+
+def nfc_notes(files):
+    """One line per typed declaration whose spelling is not NFC: the plan stores NFC, so a file whose name
+    on disk is in another normalization form is a different file and does not match it."""
+    return ["declared %s is stored in NFC as %s -- a file named in another normalization form does not match it: rename the "
+            "file to the declared spelling" % (display(entry), display(normalize(entry)))
+            for entry in files if isinstance(entry, str) and entry.isprintable() and not unicodedata.is_normalized("NFC", entry)]
+
+
+def declared_files(files):
+    """`declared_path` of each entry, in order; the first refusal raises before anything is written."""
+    return [declared_path(entry) for entry in files]
 
 
 def compute_roots(paths):
@@ -72,6 +144,14 @@ def _run_checks(runner, checks, phase_n, source):
     return entries, notes
 
 
+def _scoped_path(path, phase_n, index):
+    """A path of the scout's scope report under the one declaration rule; a refusal names the phase and the entry."""
+    try:
+        return declared_path(path)
+    except MachineError as exc:
+        raise MachineError("scope report phase %d expected_files[%d] is refused: %s" % (phase_n, index, exc))
+
+
 def _scoped_checks(scoped, phase_n):
     """The scout's calibrated checks, plus the open question each un-run check becomes."""
     entries, questions, notes = [], [], []
@@ -79,13 +159,16 @@ def _scoped_checks(scoped, phase_n):
         check, violations = validate_check(raw, "phase %d acceptance_checks[%d]" % (phase_n, i))
         if violations:
             raise MachineError("scope report phase %d does not validate:\n  - %s" % (phase_n, "\n  - ".join(violations)))
+        if not all(char.isprintable() for char in check["command"]):
+            raise MachineError("scope report phase %d acceptance_checks[%d]: the command is not one printable line (it holds a newline, "
+                               "a tab or a control character) -- the scout writes each check as one printable line" % (phase_n, i))
         if is_calibrated(check):
             entries.append(check)
             note = state_note(check, phase_n, "scout")
             if note:
                 notes.append(note)
         else:
-            question = demotion_question(check, phase_n)
+            question = printable_line(demotion_question(check, phase_n))
             questions.append(question)
             notes.append("phase %d: %s" % (phase_n, question))
     return entries, questions, notes
@@ -123,11 +206,12 @@ def build_plan(task, design, design_rel, scope=None, scope_rel=None, scope_skipp
                 raise MachineError("scope report phase %d: expected_files and acceptance_checks must be lists" % phase["n"])
             if files:
                 entry["expected_files"] = [
-                    {"action": f.get("action", "MODIFY"), "path": f.get("path"), "evidence": f.get("evidence", "")}
-                    for f in files if isinstance(f, dict) and f.get("path")
+                    {"action": printable_line(f.get("action", "MODIFY")), "path": _scoped_path(f.get("path"), phase["n"], i),
+                     "evidence": printable_line(f.get("evidence", ""))}
+                    for i, f in enumerate(files) if isinstance(f, dict) and f.get("path")
                 ]
-            entry["scout_notes"] = [str(c) for c in scoped.get("constraints_candidates") or []]
-            entry["open_questions"] = [str(q) for q in scoped.get("open_questions") or []]
+            entry["scout_notes"] = [printable_line(c) for c in scoped.get("constraints_candidates") or []]
+            entry["open_questions"] = [printable_line(q) for q in scoped.get("open_questions") or []]
             checks, questions, phase_notes = _scoped_checks(scoped, phase["n"])
             if phase["checks"] and not checks and not questions and not entry["open_questions"]:
                 raise MachineError(
@@ -160,10 +244,13 @@ def build_inline_plan(task, objective, decisions, checks, out_of_scope, files, r
     Under strict TDD the files gain their test mirrors (`config`)."""
     if not objective or not checks:
         raise MachineError("a bounded plan needs --objective and at least one --check")
+    declared = nfc_notes(files)
+    files = declared_files(files)
     rules = required_mirror_rules(config)
     expected = add_test_mirrors(
         [{"action": "MODIFY", "path": f, "evidence": "user-approved in chat"} for f in files], rules, config.root)
     entries, notes = _run_checks(runner, checks, 1, "orchestrator")
+    notes = declared + notes
     return {
         "kind": "plan",
         "task": task["task"],
@@ -191,25 +278,33 @@ def build_inline_plan(task, objective, decisions, checks, out_of_scope, files, r
 
 
 def _bullets(items, empty="- (none)"):
-    return "\n".join("- %s" % item for item in items) if items else empty
+    return "\n".join("- %s" % printable_line(item) for item in items) if items else empty
+
+
+def _expected_bullets(files):
+    return _bullets(["%s `%s` (%s)" % (f["action"], f["path"], f["evidence"]) for f in files])
+
+
+def _amendment_bullets(amendments):
+    return _bullets(["%s — %s" % (a["at"], a["reason"]) for a in amendments])
 
 
 def render_plan(plan):
     out = [
         "---",
-        "task: %s" % plan["task"],
+        "task: %s" % printable_line(plan["task"]),
         "generated_at: %s" % plan["generated_at"],
-        "design: %s" % (plan["design"] or "none"),
-        "scope_report: %s" % (plan["scope_report"] or "none"),
+        "design: %s" % printable_line(plan["design"] or "none"),
+        "scope_report: %s" % printable_line(plan["scope_report"] or "none"),
         "---",
         "",
-        "# Plan — %s" % plan["title"],
+        "# Plan — %s" % printable_line(plan["title"]),
         "",
         "> Generated by `ai-team plan generate`; edit the design or run `ai-team plan amend`, never this file by hand.",
         "",
         "## Objective",
         "",
-        plan["objective"],
+        printable_line(plan["objective"]),
         "",
         "## Constraints (the design's decisions, verbatim)",
         "",
@@ -222,9 +317,9 @@ def render_plan(plan):
     ]
     for phase in plan["phases"]:
         out += [
-            "## Phase %d — %s" % (phase["n"], phase["title"]),
+            "## Phase %d — %s" % (phase["n"], printable_line(phase["title"])),
             "",
-            "**Objective**: %s" % phase["objective"],
+            "**Objective**: %s" % printable_line(phase["objective"]),
             "",
             "**Scenarios**",
             "",
@@ -236,9 +331,9 @@ def render_plan(plan):
             "",
             "**Expected files**",
             "",
-            _bullets(["%s `%s` (%s)" % (f["action"], f["path"], f["evidence"]) for f in phase["expected_files"]]),
+            _expected_bullets(phase["expected_files"]),
             "",
-            "**Allowed edit roots**: %s" % (", ".join("`%s`" % r for r in phase["allowed_edit_roots"]) or "(top-level files only)"),
+            "**Allowed edit roots**: %s" % (", ".join("`%s`" % printable_line(r) for r in phase["allowed_edit_roots"]) or "(top-level files only)"),
             "",
         ]
         if phase["scout_notes"]:
@@ -246,7 +341,7 @@ def render_plan(plan):
         if phase["open_questions"]:
             out += ["**Open questions**", "", _bullets(phase["open_questions"]), ""]
         if phase["amendments"]:
-            out += ["**Amendments**", "", _bullets(["%s — %s" % (a["at"], a["reason"]) for a in phase["amendments"]]), ""]
+            out += ["**Amendments**", "", _amendment_bullets(phase["amendments"]), ""]
     out += ["## Machine block", "", render_json_block(plan)]
     return "\n".join(out)
 
@@ -269,7 +364,9 @@ def phase_of(plan, n):
 
 def _declare_files(phase, files, reason, rules, root):
     """Put `files` in the phase's expected files with their test mirrors (`rules`, from the config)
-    and recompute the allowed roots from the whole list."""
+    and recompute the allowed roots from the whole list. Every entry passes `declared_path` first: the
+    one rule of what a file declaration may be."""
+    files = declared_files(files)
     known = {f["path"] for f in phase["expected_files"]}
     for path in files:
         if path not in known:
@@ -283,9 +380,13 @@ def amend(plan, n, reason, files, checks, runner, config):
     """Widen a phase; `checks` is a list of (command, failure) the machine runs before the
     plan changes, so a check that times out or does zero work leaves the plan untouched.
     Under strict TDD the added files gain their test mirrors (`config`)."""
+    reason = declared_reason(reason)
+    declared = nfc_notes(files)
+    files = declared_files(files)
     rules = required_mirror_rules(config)
     phase = phase_of(plan, n)
     entries, notes = _run_checks(runner, checks, n, "orchestrator")
+    notes = declared + notes
     _declare_files(phase, files, reason, rules, config.root)
     phase["acceptance_checks"] += entries
     phase["amendments"].append({"at": utc_now(), "reason": reason, "files": list(files), "checks": [c for c, _ in checks]})
@@ -297,6 +398,8 @@ def amend_decisions(plan, n, reason, decisions, files, no_files, config):
     together with the declaration of the files they make the phase touch (`files`, widened exactly as
     `amend` widens) or the reason none are touched (`no_files`). A text the plan already holds is
     refused before anything changes."""
+    reason = declared_reason(reason)
+    files = declared_files(files)
     rules = required_mirror_rules(config) if files else []
     phase = phase_of(plan, n)
     for index, decision in enumerate(decisions):
@@ -332,15 +435,16 @@ def render_phase(plan, n, plan_rel):
         "amendments": phase["amendments"],
     }
     out = [
-        "# Phase %d of %d — %s" % (n, len(plan["phases"]), phase["title"]),
+        "# Phase %d of %d — %s" % (n, len(plan["phases"]), printable_line(phase["title"])),
         "",
-        "Task `%s` · plan `%s` · design %s" % (plan["task"], plan_rel, "`%s`" % plan["design"] if plan["design"] else "none (bounded)"),
+        "Task `%s` · plan `%s` · design %s" % (printable_line(plan["task"]), printable_line(plan_rel),
+                                              "`%s`" % printable_line(plan["design"]) if plan["design"] else "none (bounded)"),
         "",
         "## Objective",
         "",
-        phase["objective"],
+        printable_line(phase["objective"]),
         "",
-        "Task objective: %s" % plan["objective"],
+        "Task objective: %s" % printable_line(plan["objective"]),
         "",
         "## Constraints (invariants, never mechanisms)",
         "",
@@ -358,7 +462,7 @@ def render_phase(plan, n, plan_rel):
         "",
         "## Expected files",
         "",
-        _bullets(["%s `%s` (%s)" % (f["action"], f["path"], f["evidence"]) for f in phase["expected_files"]]),
+        _expected_bullets(phase["expected_files"]),
         "",
         "## Allowed edit roots",
         "",
@@ -372,7 +476,7 @@ def render_phase(plan, n, plan_rel):
     if phase["scout_notes"]:
         out += ["## Scout notes", "", _bullets(phase["scout_notes"]), ""]
     if phase["amendments"]:
-        out += ["## Amendments", "", _bullets(["%s — %s" % (a["at"], a["reason"]) for a in phase["amendments"]]), ""]
+        out += ["## Amendments", "", _amendment_bullets(phase["amendments"]), ""]
     out += ["## Machine block", "", render_json_block(brief)]
     return "\n".join(out)
 

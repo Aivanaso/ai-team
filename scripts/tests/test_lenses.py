@@ -512,5 +512,379 @@ class TreeGateEdges(PhaseCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, "PWNED")))
 
 
+def settle_notes(out):
+    return [line for line in out.splitlines() if not line.startswith("ticket ")]
+
+
+class ChangedPaths(PhaseCase):
+    """What the machine says about the paths a phase changed (S3, S5, D24, D27): the settle of an agent
+    ticket prints them and refuses nothing; the strict comparison fails closed and names what is missing."""
+
+    def acquire(self):
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        return out.split()[1]
+
+    def settle(self, ticket, *extra):
+        return self.ai("settle", ticket, *SETTLE, *extra)
+
+    def comparison(self, strict, tree=None):
+        from ai_team.machine import Machine
+        from ai_team.store import Store
+        store = Store(self.root)
+        task = store.load(self.task()["task"])
+        return Machine(store).phase_changes(task, task["phases"][0], tree or worktree.fingerprint(self.root), strict=strict)
+
+    def test_an_agent_settle_prints_a_path_outside_the_expected_files_and_settles(self):
+        ticket = self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        self.write("src/extra.py", "x = 1\n")
+        _, out, _ = self.settle(ticket)
+        self.assertIn("changed outside the expected files", out)
+        self.assertIn("src/extra.py", out)
+        self.assertNotIn("src/app.py", "\n".join(settle_notes(out)))
+        self.assertEqual(self.ticket_by_id(ticket)["outcome"], "ok")
+
+    def test_an_agent_settle_with_every_change_expected_prints_nothing_about_paths(self):
+        ticket = self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        _, out, _ = self.settle(ticket)
+        self.assertNotIn("outside", out)
+
+    def test_an_agent_settle_with_an_unreadable_baseline_says_so_and_settles(self):
+        ticket = self.acquire()
+        task = self.task()
+        task["phases"][0]["baseline"] = "0" * 40  # well-formed, absent from the object database
+        self.write_task(task)
+        self.write("src/extra.py", "x = 1\n")
+        _, out, _ = self.settle(ticket)
+        self.assertIn("baseline unreadable: changed paths not listed", out)
+        self.assertEqual(self.ticket_by_id(ticket)["outcome"], "ok")
+
+    def test_an_agent_settle_without_a_baseline_says_so_and_lists_nothing(self):
+        ticket = self.acquire()
+        task = self.task()
+        del task["phases"][0]["baseline"]
+        self.write_task(task)
+        self.write("src/extra.py", "x = 1\n")
+        _, out, _ = self.settle(ticket)
+        self.assertIn("no baseline recorded for phase 1: changed paths not listed", out)
+        self.assertNotIn("extra.py", out)
+
+    def test_an_agent_settle_with_a_tree_git_cannot_fingerprint_says_tree_not_compared(self):
+        ticket = self.acquire()
+        self.write(".git/HEAD", "ref: refs/heads/gone\n")  # no commit to read the tree from
+        _, out, _ = self.settle(ticket)
+        self.assertIn("tree not compared", out)
+        self.assertIsNone(self.ticket_by_id(ticket)["tree"])
+
+    def test_an_agent_settle_with_a_plan_that_cannot_be_loaded_settles(self):
+        ticket = self.acquire()
+        os.remove(os.path.join(self.root, self.task()["plan"]))
+        _, out, _ = self.settle(ticket)
+        self.assertIn("plan cannot be loaded", out)
+
+    def test_the_strict_comparison_refuses_an_unreadable_baseline_naming_what_is_missing(self):
+        self.acquire()
+        task = self.task()
+        task["phases"][0]["baseline"] = "0" * 40
+        self.write_task(task)
+        from ai_team.store import MachineError
+        with self.assertRaises(MachineError) as raised:
+            self.comparison(strict=True)
+        self.assertIn("baseline", str(raised.exception))
+        self.assertIn("cannot be read", str(raised.exception))
+        self.assertIn("names no path", str(raised.exception))
+
+    def test_the_strict_comparison_refuses_two_trees_that_differ_when_git_names_no_path(self):
+        from unittest import mock
+        from ai_team.store import MachineError
+        self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        with mock.patch.object(worktree, "diff_entries", return_value=[]):
+            self.assertIsNone(worktree.phase_changed(self.root, self.phase()["baseline"], worktree.fingerprint(self.root)))
+            with self.assertRaises(MachineError) as raised:
+                self.comparison(strict=True)
+        self.assertIn("names no path", str(raised.exception))
+        self.assertEqual(worktree.phase_changed(self.root, self.phase()["baseline"], self.phase()["baseline"]), [])
+
+    def test_the_strict_comparison_refuses_a_plan_that_cannot_be_loaded_and_a_phase_without_expected_files(self):
+        from ai_team.store import MachineError
+        self.acquire()
+        plan_path = os.path.join(self.root, self.task()["plan"])
+        text = self.read(self.task()["plan"])
+        os.remove(plan_path)
+        with self.assertRaises(MachineError) as raised:
+            self.comparison(strict=True)
+        self.assertIn("plan cannot be loaded", str(raised.exception))
+        self.write(self.task()["plan"], text)
+        plan = self.plan()
+        plan["phases"][0]["expected_files"] = []
+        self.write(self.task()["plan"], "# plan\n\n```json\n%s\n```\n" % json.dumps(plan))
+        with self.assertRaises(MachineError) as raised:
+            self.comparison(strict=True)
+        self.assertIn("no expected files", str(raised.exception))
+        self.assertIn("plan amend --phase 1 --file", str(raised.exception))
+
+    def test_the_strict_comparison_with_no_baseline_says_so_and_lists_nothing(self):
+        self.acquire()
+        task = self.task()
+        del task["phases"][0]["baseline"]
+        self.write_task(task)
+        self.write("src/extra.py", "x = 1\n")
+        entries, outside, notes = self.comparison(strict=True)
+        self.assertEqual((entries, outside), ([], []))
+        self.assertIn("no baseline recorded for phase 1: changed paths not listed", notes)
+
+    def test_the_strict_comparison_lists_what_the_phase_changed_outside_the_expected_files(self):
+        self.acquire()
+        self.write("src/app.py", "VALUE = 2\n")
+        self.write("src/extra.py", "x = 1\n")
+        entries, outside, notes = self.comparison(strict=True)
+        self.assertEqual([path for _, path in entries], ["src/app.py", "src/extra.py"])
+        self.assertEqual(outside, ["src/extra.py"])
+        self.assertEqual(notes, [])
+
+    def test_a_non_ascii_path_a_deleted_file_and_a_mode_change_each_appear_once_as_named_on_disk(self):
+        self.ai("phase", "extract", "1")
+        baseline = self.phase()["baseline"]
+        self.write("src/cafe\u0301.py", "x = 1\n")  # decomposed on disk: listed as named, so a lens can open it
+        os.remove(os.path.join(self.root, "README.md"))
+        os.chmod(os.path.join(self.root, "src", "app.py"), 0o755)
+        tree = worktree.fingerprint(self.root)
+        self.assertEqual(worktree.phase_changed(self.root, baseline, tree), ["README.md", "src/app.py", "src/cafe\u0301.py"])
+        self.assertEqual(dict((p, s) for s, p in worktree.phase_entries(self.root, baseline, tree))["README.md"], "D")
+
+    def test_a_path_holding_a_carriage_return_is_listed_matched_and_restored_under_its_own_name(self):
+        name = "odd/a\rb.py"
+        self.ai("plan", "amend", "--phase", "1", "--reason", "a directory", "--file", "odd/")
+        self.write(name, "original\n")
+        ticket = self.acquire()
+        self.assertEqual(worktree.diff_entries(self.root, "HEAD", worktree.fingerprint(self.root)), [("A", name)])
+        self.settle(ticket)
+        self.ai("tier", "0", "--phase", "1", "--reason", "docs only")
+        self.write(name, "edited after the settle\n")
+        _, out, _ = self.ai("commit-check", "--phase", "1", expect=1)
+        self.assertIn("$'odd/a\\x0db.py'", out)
+        line = [l for l in out.splitlines() if l.strip().startswith("rm -f --")][0]
+        subprocess.run(["bash", "-c", line.strip()], cwd=self.root, check=True, capture_output=True)
+        self.assertEqual(self.read(name), "original\n")
+        self.ai("commit-check", "--phase", "1")
+
+    def test_a_name_equal_to_an_expected_entry_only_after_normalization_is_a_second_file(self):
+        self.ai("plan", "amend", "--phase", "1", "--reason", "an accented file", "--file", "src/caf\u00e9.txt")
+        ticket = self.acquire()
+        self.write("src/caf\u00e9.txt", "the planned file\n")
+        self.write("src/cafe\u0301.txt", "its decomposed sibling\n")
+        _, out, _ = self.settle(ticket)
+        line = [l for l in out.splitlines() if "equals the expected entry" in l][0]
+        self.assertIn("$'src/cafe\\xcc\\x81.txt'", line)  # the escape form: it differs as text from its NFC twin
+        self.assertNotIn("cafe\u0301", line)
+        self.assertIn("rename the file to the declared spelling", line)
+        self.assertNotIn("plan amend", line)  # a declaration is NFC: amending cannot lift this line
+        self.assertEqual(self.ticket_by_id(ticket)["outcome"], "ok")
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        listed = [l.strip() for l in out.split("group_files")[1].split("settle with")[0].splitlines()]
+        self.assertIn("'src/caf\u00e9.txt'", listed)
+        self.assertIn("$'src/cafe\\xcc\\x81.txt'", listed)
+        self.assertEqual(len(set(listed)), len(listed))
+
+    def test_a_declaration_given_in_another_spelling_is_stored_in_nfc_and_the_machine_says_so(self):
+        _, out, _ = self.ai("plan", "amend", "--phase", "1", "--reason", "decomposed", "--file", "src/cafe\u0301.txt")
+        self.assertIn("stored in NFC", out)
+        self.assertIn("rename the file to the declared spelling", out)
+        self.assertIn("src/caf\u00e9.txt", [f["path"] for f in self.plan()["phases"][0]["expected_files"]])
+        _, out, _ = self.ai("plan", "amend", "--phase", "1", "--reason", "composed", "--file", "src/caf\u00e9.md")
+        self.assertNotIn("NFC", out)
+
+    def test_the_strict_comparison_and_the_outside_lines_agree_on_a_look_alike_name(self):
+        from ai_team.machine import Machine
+        from ai_team.store import Store
+        self.ai("plan", "amend", "--phase", "1", "--reason", "an accented file", "--file", "src/caf\u00e9.txt")
+        self.acquire()
+        self.write("src/cafe\u0301.txt", "x\n")
+        self.write("src/plain.txt", "y\n")
+        entries, outside, notes = self.comparison(strict=True)
+        self.assertEqual(outside, ["src/cafe\u0301.txt", "src/plain.txt"])
+        store = Store(self.root)
+        lines = Machine(store).outside_lines(store.load(self.task()["task"]), 1, outside)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("rename the file to the declared spelling", lines[0])
+        self.assertIn("plan amend --phase 1 --file", lines[1])
+        self.assertIn("plain.txt", lines[1])
+        self.assertNotIn("cafe", lines[1])
+
+    def test_an_nfc_name_keeps_its_quoted_form_and_an_nfd_name_prints_escaped(self):
+        self.assertEqual(worktree.display("src/caf\u00e9 d.py"), "'src/caf\u00e9 d.py'")
+        self.assertEqual(worktree.display("src/cafe\u0301.py"), "$'src/cafe\\xcc\\x81.py'")
+        self.assertEqual(worktree.display("src/app.py"), "src/app.py")
+
+    def test_a_carriage_return_path_outside_the_expected_files_is_printed_as_one_token(self):
+        ticket = self.acquire()
+        self.write("odd/a\rb.py", "x = 1\n")
+        _, out, _ = self.settle(ticket)
+        self.assertIn("$'odd/a\\x0db.py'", out)
+
+
+class LensGroupFiles(PhaseCase):
+    """`acquire reviewer` and `acquire security-audit` print the group files -- the expected files plus
+    every path the phase changed -- and the amendments the author made since the implementer ticket was
+    issued, so the lens reads what the author added (S4)."""
+
+    def settled(self, writes=None, tier="2"):
+        self.implement(writes)
+        self.ai("tier", tier, "--phase", "1", "--reason", "code")
+
+    def test_the_reviewer_prints_the_expected_files_and_every_changed_path(self):
+        self.settled({"src/extra.py": "x = 1\n", "docs/new.md": "# n\n"})
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        listed = out.split("group_files")[1].split("settle with")[0]
+        for path in ("src/app.py", "src/extra.py", "docs/new.md"):
+            self.assertIn(path, listed)
+        self.assertNotIn("README.md", listed)
+
+    def test_the_security_audit_prints_the_same_group_files(self):
+        self.settled({"src/extra.py": "x = 1\n"})
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.settle_review(out.split()[1])
+        _, out, _ = self.ai("acquire", "security-audit", "--phase", "1")
+        self.assertIn("group_files", out)
+        self.assertIn("src/extra.py", out)
+
+    def settle_review(self, ticket):
+        report = self.write(".ai-team/reviews/%s.md" % ticket, receipt_block(full_receipt(tier=2)))
+        self.ai("settle", ticket, *SETTLE, "--report", report)
+
+    def test_a_path_the_phase_deleted_is_marked_so_the_lens_does_not_read_it(self):
+        self.ai("plan", "amend", "--phase", "1", "--reason", "removes a file", "--file", "README.md")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        os.remove(os.path.join(self.root, "README.md"))
+        self.ai("settle", out.split()[1], *SETTLE)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertRegex(out, r"README\.md\s+\[deleted\]")
+
+    def test_an_amendment_made_while_the_ticket_was_open_prints_with_its_files_reason_and_ticket(self):
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("plan", "amend", "--phase", "1", "--reason", "needs a migration", "--file", "migrations/")
+        self.write("migrations/001.sql", "select 1;\n")
+        self.ai("settle", out.split()[1], *SETTLE)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        line = [l for l in out.splitlines() if "needs a migration" in l][0]
+        self.assertIn("migrations/", line)
+        self.assertIn("ticket t1", line)
+        self.assertIn("migrations/001.sql", out.split("group_files")[1])
+
+    def test_an_amendment_made_between_two_attempts_is_still_printed_to_the_lens_of_the_second(self):
+        self.implement(outcome="blocked")
+        self.ai("plan", "amend", "--phase", "1", "--reason", "scope found by attempt 1", "--file", "docs/a.md")
+        self.write("docs/a.md", "# a\n")
+        self.implement()
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        line = [l for l in out.splitlines() if "scope found by attempt 1" in l][0]
+        self.assertIn("docs/a.md", line)
+        self.assertIn("since ticket t1 was issued, the phase's first implementer ticket", out)
+
+    def test_an_amendment_reason_is_printed_as_a_stored_tier_word_is(self):
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("plan", "amend", "--phase", "1", "--reason", "placeholder", "--file", "docs/b.md")
+        task = self.task()
+        task["phases"][0]["amendments"][-1]["reason"] = "esc \x1b[2J bell \x07 " + "y" * 300  # written by hand into the JSON
+        self.write_task(task)
+        self.ai("settle", out.split()[1], *SETTLE)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+        line = [l for l in out.splitlines() if "esc " in l][0]
+        self.assertIn("\\x1b[2J bell \\x07", line)
+        self.assertLess(len(line), 400)
+
+    def test_the_header_says_how_a_quoted_entry_is_read(self):
+        self.settled({"src/caf\u00e9 d.py": "x = 1\n", "src/a\nb.py": "y = 1\n"})
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("'src/caf\u00e9 d.py'", out)
+        self.assertIn("$'src/a\\x0ab.py'", out)
+        self.assertIn("single quotes is that name read literally", out)
+        self.assertIn("$'...' is bash escape form", out)
+
+    def test_an_amendment_recorded_before_the_ticket_was_issued_is_not_printed(self):
+        self.ai("plan", "amend", "--phase", "1", "--reason", "before the attempt", "--file", "docs/a.md")
+        task = self.task()
+        task["phases"][0]["amendments"][0]["at"] = "2000-01-01T00:00:00Z"
+        self.write_task(task)
+        self.settled()
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertNotIn("before the attempt", out)
+
+    def test_an_amendment_reason_is_printed_as_one_line(self):
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("plan", "amend", "--phase", "1", "--reason", "placeholder", "--file", "docs/b.md")
+        task = self.task()
+        task["phases"][0]["amendments"][-1]["reason"] = "a reason with\nnewline and INJECT"  # written by hand into the JSON
+        self.write_task(task)
+        self.ai("settle", out.split()[1], *SETTLE)
+        self.ai("tier", "1", "--phase", "1", "--reason", "code")
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        for line in out.splitlines():
+            self.assertFalse(line.startswith("newline"), line)
+        self.assertIn("a reason with newline and INJECT", out)
+
+    def test_a_phase_without_a_baseline_says_so_and_prints_the_expected_files(self):
+        self.settled({"src/extra.py": "x = 1\n"})
+        task = self.task()
+        del task["phases"][0]["baseline"]
+        self.write_task(task)
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("no baseline recorded for phase 1: changed paths not listed", out)
+        self.assertIn("src/app.py", out)
+        self.assertNotIn("extra.py", out)
+
+    def test_an_unreadable_baseline_says_so_and_still_issues_the_ticket(self):
+        self.settled()
+        task = self.task()
+        task["phases"][0]["baseline"] = "0" * 40
+        self.write_task(task)
+        _, out, _ = self.ai("acquire", "reviewer", "--phase", "1")
+        self.assertIn("baseline unreadable: changed paths not listed", out)
+        self.assertIsNone(self.ticket_by_id("t2")["settled_at"])
+
+
+class StoredWords(PhaseCase):
+    """A stored `tier_word` is printed through the rule that accepts one (D28)."""
+
+    def stored(self, word):
+        self.implement()
+        self.ai("tier", "0", "--phase", "1", "--reason", "docs only", "--word", "sin review")
+        task = self.task()
+        task["phases"][0]["tier_word"] = word
+        self.write_task(task)
+
+    def test_a_control_character_in_the_stored_words_is_printed_escaped_by_commit_check_and_tier(self):
+        self.stored("no review\x1b[31m please\x07")
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+        self.assertIn("\\x1b[31m please\\x07", out)
+        _, out, _ = self.ai("tier", "0", "--phase", "1", "--reason", "docs only")
+        self.assertNotIn("\x1b", out)
+        self.assertIn("\\x1b[31m please\\x07", out)
+
+    def test_stored_words_longer_than_the_limit_or_on_several_lines_print_as_one_short_line(self):
+        self.stored("first line\nsecond line " + "x" * 400)
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        line = [l for l in out.splitlines() if "unreviewed" in l][0]
+        self.assertIn("first line second line", line)
+        self.assertLessEqual(len(line.split('"')[1]), 200)
+
+    def test_stored_words_made_of_escapes_stay_within_the_limit_once_escaped(self):
+        self.stored("\x07" * 150)
+        _, out, _ = self.ai("commit-check", "--phase", "1")
+        line = [l for l in out.splitlines() if "unreviewed" in l][0]
+        self.assertLessEqual(len(line.split('"')[1]), 200)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,7 +92,8 @@ reason, a ruling, a question they asked) stays verbatim in its own language.
 
 A **phase** is one deliverable slice of a generated plan: one `phase_file`, one candidate diff,
 one review per attempt at tier ≥ 1, one commit. Its `group_files` — the set every lens reads —
-is the union of the phase's `expected_files` paths and the implementer envelope's `artifacts`
-paths, computed by the orchestrator once per attempt and injected verbatim; the same set scopes
-the orchestrator's `git add`. Attempts (1 fresh · 2–4 the same implementer resumed · 5–6 fresh
+is what `ai-team acquire reviewer|security-audit` prints: the phase's `expected_files` paths plus
+every path the phase changed between its baseline and the implementer's settle, with the
+amendments made since the phase's first implementer ticket was issued; the orchestrator injects those lines verbatim, and
+the same set scopes its `git add`. Attempts (1 fresh · 2–4 the same implementer resumed · 5–6 fresh
 on the stronger model · 7 denied) are counted by the machine.

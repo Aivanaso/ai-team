@@ -15,9 +15,12 @@ _BARE_PATH = re.compile(r"[A-Za-z0-9_./+@%:,=-]+\Z")
 
 
 def _git(root, args, env=None):
-    # surrogateescape: a path that is not valid UTF-8 survives the round trip instead of raising
-    return subprocess.run(["git", "-C", root] + args, capture_output=True, text=True, errors="surrogateescape",
-                          check=False, env=env)
+    """git's answer as text, read as bytes so no newline is translated (a path holding a carriage
+    return arrives as it is named) and decoded with surrogateescape, so a path that is not valid
+    UTF-8 survives the round trip instead of raising."""
+    done = subprocess.run(["git", "-C", root] + args, capture_output=True, check=False, env=env)
+    return subprocess.CompletedProcess(done.args, done.returncode, done.stdout.decode("utf-8", "surrogateescape"),
+                                       done.stderr.decode("utf-8", "surrogateescape"))
 
 
 def is_tree_id(value):
@@ -26,11 +29,20 @@ def is_tree_id(value):
     return isinstance(value, str) and _TREE_ID.match(value) is not None
 
 
-def shell_quote(path):
+def is_nfc(path):
+    """Whether `path` is in Unicode normalization form C."""
+    try:
+        return unicodedata.is_normalized("NFC", path)
+    except (TypeError, ValueError):
+        return False
+
+
+def shell_quote(path, escape_non_ascii=False):
     """`path` as one shell word on one line: single quotes for an ordinary name, bash `$'...'` with
     escapes when the name holds a quote, a backslash or a character that is not printable (a newline
-    included), so a pasted line does what it says for that one file and nothing else."""
-    if all(c.isprintable() and c not in "'\\" for c in path):
+    included), so a pasted line does what it says for that one file and nothing else. With
+    `escape_non_ascii` every non-ASCII character is written as the `\\xNN` bytes of its UTF-8 form."""
+    if not escape_non_ascii and all(c.isprintable() and c not in "'\\" for c in path):
         return "'%s'" % path
     out = []
     for c in path:
@@ -38,7 +50,7 @@ def shell_quote(path):
             out.append("\\'")
         elif c == "\\":
             out.append("\\\\")
-        elif c.isprintable():
+        elif c.isprintable() and (c.isascii() or not escape_non_ascii):
             out.append(c)
         else:
             out.extend("\\x%02x" % b for b in c.encode("utf-8", "surrogateescape"))
@@ -47,7 +59,11 @@ def shell_quote(path):
 
 def display(path):
     """A changed path as the machine prints it in a sentence: bare when it is made of ordinary
-    characters, quoted (`shell_quote`) otherwise -- one path stays one delimited token on one line."""
+    characters, quoted (`shell_quote`) otherwise -- one path stays one delimited token on one line. A
+    name that is not in NFC prints in its `$'\\xNN'` escape form, so it never reads as a second copy of its
+    NFC twin on the page."""
+    if not is_nfc(path):
+        return shell_quote(path, escape_non_ascii=True)
     return path if _BARE_PATH.match(path) else shell_quote(path)
 
 
@@ -100,34 +116,82 @@ def changed_between(root, old_tree, new_tree):
     return ["%s\t%s" % entry for entry in diff_entries(root, old_tree, new_tree) or []]
 
 
-def normalize(path):
-    """One spelling of a project path: no leading `./`, NFC."""
+def strip_dot(path):
+    """A project path without its leading `./`s; the spelling of every other character is kept, so a
+    name that opens a file on disk still opens it."""
     while path.startswith("./"):
         path = path[2:]
-    return unicodedata.normalize("NFC", path)
+    return path
+
+
+def normalize(path):
+    """One spelling of a declared path: no leading `./`, NFC. Declarations are stored in it; a name
+    read from disk or from git is never put through it (see `listed_path`)."""
+    return unicodedata.normalize("NFC", strip_dot(path))
 
 
 def covers(entries, path):
-    """Whether `path` matches an expected-file entry exactly, or lies under an entry ending in `/`."""
-    path = normalize(path)
+    """Whether `path` matches an expected-file entry exactly, or lies under an entry ending in `/`.
+    The comparison is by the names as they are (leading `./` aside): two names that differ only in
+    Unicode normalization form are two files, and one that equals an entry only after normalization
+    is not covered by it."""
+    path = strip_dot(path)
     for entry in entries:
-        entry = normalize(entry)
+        entry = strip_dot(entry)
         if path == entry or (entry.endswith("/") and path.startswith(entry)):
             return True
     return False
 
 
-def phase_changed(root, baseline, tree):
-    """The paths a phase changed: those that differ between its baseline tree and `tree` and
-    whose content in `tree` is not HEAD's (a file committed after the baseline is not the phase's
-    work). Sorted; None when git cannot read one of the trees, so an unreadable baseline is told
-    apart from a phase that changed nothing."""
+def spelling_twin(entries, path):
+    """The NFC spelling of `path` when it equals an expected entry only after normalization (an NFD
+    name for an NFC declaration, a path under an entry ending in `/` whose name is NFD), else None.
+    Such a path is not covered; `plan amend --file` cannot cover it, since declarations are stored in NFC."""
+    if covers(entries, path):
+        return None
+    twin = normalize(path)
+    return twin if covers([normalize(entry) for entry in entries], twin) else None
+
+
+def listed_path(path):
+    """A path git names, in the spelling the machine compares and prints: the name as it is on disk,
+    without a leading `./`. NFC and NFD spellings of one name are two files and stay two entries.
+    None when it is empty, absolute or holds a `..` segment -- git never names such a path, so one
+    that arrives is a comparison the machine does not trust."""
+    path = strip_dot(path)
+    if not path or path.startswith("/") or ".." in path.split("/"):
+        return None
+    return path
+
+
+def phase_entries(root, baseline, tree):
+    """`(status, path)` for each path a phase changed, sorted by path, each name once, as it is on disk: those that differ between its baseline tree and `tree` and whose content in `tree` is
+    not HEAD's (a file committed after the baseline is not the phase's work). The status is the
+    path's against HEAD (`A`, `M`, `D`; a mode change reads `M`). None when git cannot read one of the
+    trees, when it names no path for two trees that differ, or when it names a path the machine
+    does not trust -- an unreadable baseline is told apart from a phase that changed nothing."""
     moved = diff_entries(root, baseline, tree)
     from_head = diff_entries(root, "HEAD", tree)
     if moved is None or from_head is None:
         return None
-    ahead_of_head = {path for _, path in from_head}
-    return sorted({path for _, path in moved if path in ahead_of_head})
+    if not moved and baseline != tree:
+        return None
+    status_of = {path: status[:1] for status, path in from_head}
+    listed = {}
+    for _, path in moved:
+        if path not in status_of:
+            continue
+        spelling = listed_path(path)
+        if spelling is None:
+            return None
+        listed[spelling] = status_of[path]
+    return [(listed[path], path) for path in sorted(listed)]
+
+
+def phase_changed(root, baseline, tree):
+    """The paths of `phase_entries`; None when it is None."""
+    entries = phase_entries(root, baseline, tree)
+    return None if entries is None else [path for _, path in entries]
 
 
 def restore_commands(old_tree, changed):

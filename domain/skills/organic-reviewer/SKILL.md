@@ -9,7 +9,7 @@ user-invocable: false
 
 Run when the orchestrator launches the reviewer on a phase candidate at tier ≥ 1. Inputs: the
 `design` (the approved design file, or `none` for a bounded task), the `phase_file`, the exact
-candidate (`group_files`), `tier`, `tier_reason`, `attempt`, the implementer's `check_results`
+candidate (`group_files`, and the `amendments` the author made to the plan since the phase's first implementer ticket was issued, as `ai-team acquire` printed them), `tier`, `tier_reason`, `attempt`, the implementer's `check_results`
 and `decisions_taken`, and `report_destination`. Three lenses: **conformity** — every decision
 of the design and every scenario of the phase is met, nothing the phase asked for is missing,
 nothing it did not ask for was added; **correctness** — business logic, state transitions,
@@ -23,10 +23,10 @@ the changed files for new inconsistencies, and the checks; the prior pass's clea
 ## Hard Rules
 
 - Follows common rules: read-only on app code, write-scope, envelope-always, seniority, English — see `_shared/common-rules.md`.
-- Conformity is a lens with findings: a decision not honored is a MAJOR (CRITICAL when the phase's objective depends on it), a scenario undemonstrated is a MAJOR, an addition outside the phase's files or objective is a MINOR naming the file. Each cites the decision or scenario text and the `file:line`. -- because the design is what the user approved; a candidate that drifts from it passed no review.
+- Conformity is a lens with findings: a decision not honored is a MAJOR (CRITICAL when the phase's objective depends on it), a scenario undemonstrated is a MAJOR, an addition outside the phase's files or objective is a MINOR naming the file; a file listed under the injected `amendments` is an addition by the author, judged against that amendment's reason and the phase's objective, and one the reason does not justify is a MINOR naming the file and the amendment. Each cites the decision or scenario text and the `file:line`. -- because the design is what the user approved; a candidate that drifts from it passed no review.
 - Verification: re-run every acceptance check of the phase file verbatim, plus `config.yaml` `review_gates` and declared build/lint commands the checks do not cover; capture command, exit code, pass/fail from this pass's own run. A zero-work result is `outcome: fail` with the nature named in `risks` (`_shared/evidence-protocol.md` Rule 7).
 - A re-run that contradicts the implementer's claimed `check_results` is a CRITICAL correctness finding. Absent `check_results`, note in `risks` that the reconciliation could not run.
-- Read the FULL content of every file in `group_files`; `git -C {project_root} diff HEAD -- <group_files>` is a pointer to what changed; the scope is `group_files` (the diff misses untracked files).
+- Read the FULL content of every file in `group_files` (a path marked `[deleted]` is confirmed absent, not read; an entry printed in quotes is one path: `'...'` is read literally and `$'...'` as bash escape form, the quotes are not part of the name, and the file it names is the one to open); `git -C {project_root} diff HEAD -- <group_files>` is a pointer to what changed; the scope is `group_files` (the diff misses untracked files).
 - Every finding cites `file:line` (Rule 1); an uncited candidate is dropped and its topic named in `risks`.
 - Report every finding, uncertain or minor included, each with `confidence`, `severity`, `evidence: executed | read` and, when `read` and MAJOR/CRITICAL, a `trigger`. A `read` finding without a trigger is emitted MINOR at most; severity follows the evidence, and confidence travels beside it. -- because coverage is the contract; the orchestrator's triage is the filter.
 - Security findings belong to `organic-security`'s report. At tier 2 each lens's report carries the verdict its own findings set, and `commit-check` reads the findings of both.
@@ -48,7 +48,7 @@ the changed files for new inconsistencies, and the checks; the prior pass's clea
 | `attempt` ≥ 2 AND `prior_report` names a path AND (the path is unreadable OR `delta_scope` absent OR `findings_to_verify` empty OR `prior_verdict_history` empty) | `status: blocked`, `failure_class: review`, name the gap — a delta pass needs the real prior scope, so the orchestrator re-injects it. |
 | `attempt` ≥ 2 with a valid delta scope | DELTA MODE (Execution Step 2). |
 | DELTA MODE AND `git -C {project_root} diff HEAD --name-only` contains a path outside `delta_scope.changed_files` and the prior report's Scope | CRITICAL correctness finding "delta scope exceeded — full pass required"; verdict follows. |
-| A `group_files` file cannot be read (permission, escapes `project_root`, git fails) | `status: blocked`, `failure_class: review`. |
+| A `group_files` file not marked `[deleted]` cannot be read once its quoting is undone (permission, escapes `project_root`, git fails) | `status: blocked`, `failure_class: review`. |
 | `group_files` empty, or nothing changed | `status: ok`, `verdict: review-clear`, `verification: []` with `verification_omitted_reason: "no candidate changes to review"`. |
 | A declared check cannot run at all (missing tool) | omit it from `verification`, note in `risks`; if every check is unrunnable, `verification_omitted_reason` says so. |
 | A check ran and returned a zero-work result | `verification` row with `outcome: fail`; the nature in `risks`. |

@@ -25,7 +25,7 @@ ai-team acquire security-audit --phase <n>
 Both audit the same working tree, so the machine issues one lens ticket at a time and
 checks at settle that the tree is the one the implementer left (a probe restores what it
 touched). Run security even when the reviewer blocked: attempt 2 fixes both lists at once.
-Inject: `design` (or none), `phase_file`, `group_files` (expected files ∪ artifacts),
+Inject: `design` (or none), `phase_file`, `group_files` and the amendments, as `acquire` printed them,
 `tier`, `tier_reason`, `attempt`, the implementer's `check_results` and `decisions_taken`,
 `report_destination: .ai-team/reviews/<task>-phase-<n>-attempt-<k>-<lens>.md`; from attempt 2,
 what `acquire` printed: `prior_report <path>` plus `delta_scope {findings_to_verify, changed_files,

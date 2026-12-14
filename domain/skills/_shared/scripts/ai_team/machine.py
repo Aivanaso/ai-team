@@ -43,6 +43,21 @@ def one_line(text):
     return " ".join(text.split())
 
 
+def printable_word(text):
+    """The user's stored review-off words as one printed line: whitespace collapsed, at most
+    WORD_LIMIT characters, every character printable -- the rule `declare_tier` accepts a word by.
+    A stored value that breaks it (written by hand into the task JSON) prints with its
+    non-printable characters escaped, and the escaped line still fits the limit."""
+    out, size = [], 0
+    for char in one_line(str(text)):
+        shown = char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        if size + len(shown) > WORD_LIMIT:
+            break
+        out.append(shown)
+        size += len(shown)
+    return "".join(out)
+
+
 def _int_field(name, value):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise MachineError("--%s must be a non-negative integer (got %r)" % (name, value), 2)
@@ -310,6 +325,123 @@ class Machine:
         if self._record_baseline(self.phase(task, phase_n)):
             self.store.save(task)
 
+    def open_ticket_id(self, task, phase_n):
+        """The id of the ticket open on phase n -- the implementer's when there is one -- else None."""
+        opens = [t for t in self.open_tickets(task) if t["phase"] == phase_n]
+        chosen = [t for t in opens if t["kind"] == "implementer"] or opens
+        return chosen[0]["id"] if chosen else None
+
+    def _expected_paths(self, task, phase_n):
+        """The expected-file paths of the plan's phase; MachineError when the plan cannot be read."""
+        if not task.get("plan"):
+            raise MachineError("the task has no plan")
+        try:
+            return [f["path"] for f in phase_of(load_plan(self.store.abs(task["plan"])), phase_n)["expected_files"]]
+        except (KeyError, TypeError) as exc:
+            raise MachineError("the plan's phase %d does not list its expected files (%s)" % (phase_n, exc))
+
+    def phase_changes(self, task, phase, tree, strict=False):
+        """`(entries, outside, notes)`: the `(status, path)` pairs the phase changed between its
+        baseline and `tree`, those among them the plan's expected files do not cover, and the lines that
+        say what could not be compared. A phase with no baseline is not a failure: the machine says so
+        and lists nothing. With `strict` the comparison fails closed, raising a MachineError that names
+        what is missing: the plan cannot be loaded, the phase has no expected files, or git cannot name
+        the paths between a recorded baseline and the tree."""
+        n = phase["n"]
+        try:
+            expected = self._expected_paths(task, n)
+        except MachineError as exc:
+            if strict:
+                raise MachineError("the plan cannot be loaded, so the changed paths cannot be compared with the expected files: %s" % exc)
+            return [], [], ["plan cannot be loaded: changed paths not compared"]
+        if strict and not expected:
+            raise MachineError("phase %d has no expected files, so a changed path has nothing to be compared with -- declare them: "
+                               "`ai-team plan amend --phase %d --file <path> --reason \"<why>\"`" % (n, n))
+        if tree is None:
+            return [], [], ["tree not compared: git cannot fingerprint the working tree"]
+        baseline = phase.get("baseline")
+        if not baseline:
+            return [], [], ["no baseline recorded for phase %d: changed paths not listed" % n]
+        entries = worktree.phase_entries(self.store.root, baseline, tree)
+        if entries is None:
+            if strict:
+                raise MachineError(
+                    "git cannot name the paths phase %d changed: its baseline %s cannot be read, or git names no path for the two "
+                    "trees that differ -- repair the object database (`git -C %s fsck`), then settle again"
+                    % (n, baseline, worktree.shell_quote(self.store.root)))
+            return [], [], ["baseline unreadable: changed paths not listed"]
+        return entries, [path for _, path in entries if not worktree.covers(expected, path)], []
+
+    def lens_scope_lines(self, task, ticket):
+        """The lines `acquire` prints under a lens ticket: the group files -- the phase's expected
+        files, then every path it changed (a deleted one marked, since a lens cannot read it) -- and
+        the amendments made since the implementer ticket was issued, each with its files, reason and
+        ticket. Never raises: the ticket is already issued, so what cannot be read is said instead."""
+        phase = self.phase(task, ticket["phase"])
+        impl = self._latest(self.tickets(task, "implementer", phase["n"], phase["attempts"], settled=True))
+        try:
+            expected = self._expected_paths(task, phase["n"])
+        except MachineError as exc:
+            return ["group_files: unknown -- the plan cannot be loaded (%s); read the phase file's expected files" % exc]
+        entries, notes = [], []
+        if impl is None or not impl.get("tree"):
+            notes.append("tree not compared: the implementer ticket recorded no tree, so changed paths are not listed")
+        else:
+            entries, _, notes = self.phase_changes(task, phase, impl["tree"])
+        status_of = {path: status for status, path in entries}
+        listed = list(dict.fromkeys(worktree.strip_dot(path) for path in expected))
+        listed += [path for _, path in entries if path not in listed]
+        lines = list(notes)
+        lines.append("group_files (the phase's expected files, then every path it changed outside them), one path per line, as named on disk:")
+        lines.append("  a name in single quotes is that name read literally; a name in $'...' is bash escape form (\\xNN is one byte); "
+                     "a [deleted] path is confirmed absent, not read")
+        for path in listed:
+            lines.append("  %s%s" % (worktree.display(path), "  [deleted]" if status_of.get(path) == "D" else ""))
+        first = self._latest(self.tickets(task, "implementer", phase["n"])[:1])
+        if first is not None:
+            since = [a for a in phase.get("amendments") or [] if a.get("at", "") >= first["issued_at"]]
+            if since:
+                lines.append("amendments since ticket %s was issued, the phase's first implementer ticket (files the author added to the "
+                             "plan are additions by the author):" % first["id"])
+            for amendment in since:
+                files = amendment.get("files") or []
+                declared = ("files: " + ", ".join(worktree.display(f) for f in files)) if files else "no files"
+                lines.append("  %s ticket %s: %s -- %s" % (amendment.get("at", "?"), amendment.get("ticket") or "none",
+                                                           printable_word(amendment.get("reason", "")), declared))
+        return lines
+
+    def outside_lines(self, task, phase_n, outside):
+        """The lines that word the paths `phase_changes` found outside the expected files: a path that
+        equals an expected entry only after normalization gets the remedy that works (rename the file to
+        the declared spelling; a declaration is stored in NFC and cannot cover it), every other path the
+        `plan amend` line that declares it. Same words whichever route reads them."""
+        expected = self._expected_paths(task, phase_n)
+        twins = {path: worktree.spelling_twin(expected, path) for path in outside}
+        lines = []
+        for path in outside:
+            if twins[path] is not None:
+                lines.append("changed under another spelling: %s equals the expected entry %s only after normalization -- rename the "
+                             "file to the declared spelling (declarations are stored in NFC, so no declaration can cover it)"
+                             % (worktree.display(path), worktree.display(twins[path])))
+        plain = [path for path in outside if twins[path] is None]
+        if plain:
+            lines.append("changed outside the expected files: %s -- declare what belongs to the phase with "
+                         "`ai-team plan amend --phase %d --file <path> --reason \"<why>\"`"
+                         % (", ".join(worktree.display(path) for path in plain), phase_n))
+        return lines
+
+    def _agent_settle_notes(self, task, ticket, outcome, tree):
+        """What the settle of an implementer ticket prints about the paths the phase changed. It informs
+        and refuses nothing: whatever the comparison could not do is said in a line."""
+        if tree is None:
+            return ["tree not compared: git cannot fingerprint the working tree"]
+        if outcome not in GOOD:
+            return []
+        _, outside, notes = self.phase_changes(task, self.phase(task, ticket["phase"]), tree)
+        if outside:
+            notes += self.outside_lines(task, ticket["phase"], outside)
+        return notes
+
     def attempt_hint(self, task, ticket):
         """The line printed under an issued ticket: how this attempt is launched."""
         kind, attempt = ticket["kind"], ticket["attempt"]
@@ -370,6 +502,8 @@ class Machine:
             tree = worktree.fingerprint(self.store.root)
         if kind in LENS_KINDS:
             self._tree_unchanged_since_implementer(task, ticket, tree)
+        if kind == "implementer":
+            notes += self._agent_settle_notes(task, ticket, outcome, tree)
         if kind in LENS_KINDS and report_rel:
             code, out, err, data = validate_report(self.store.abs(report_rel), self.store.root)
             if code != 0:
@@ -674,7 +808,7 @@ class Machine:
             reasons.append("tier not declared -- `ai-team tier --phase %d <0|1|2> --reason \"...\"`" % phase_n)
         else:
             if phase["tier"] == 0 and phase.get("tier_word"):
-                notes.append("phase %d is committed unreviewed on the user's word: \"%s\"" % (phase_n, one_line(phase["tier_word"])[:WORD_LIMIT]))
+                notes.append("phase %d is committed unreviewed on the user's word: \"%s\"" % (phase_n, printable_word(phase["tier_word"])))
             if phase["tier"] >= 1:
                 reasons += self._lens_gate(task, "reviewer", phase)
             if phase["tier"] == 2:
