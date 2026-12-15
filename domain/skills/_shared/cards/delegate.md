@@ -1,16 +1,19 @@
 # Card: delegate
 
-> Read when: `ai-team status` allows `acquire implementer --phase n`.
+> Read when: `ai-team status` names `delegate`: the next implementer ticket is a sub-agent's, on a large task or on a
+> bounded one the user moved to the agent with "delega" (on your own route the card is implement).
 
 ```
 ai-team phase extract <n>                 # writes .ai-team/plans/<task>/phase-<n>.md
-ai-team acquire implementer --phase <n>   # the ticket; its output names the attempt and the model
+ai-team acquire implementer --phase <n> --by agent --word "<the user's words>"   # the first agent ticket of a bounded task
+ai-team acquire implementer --phase <n>   # every other agent ticket: the route in force is the agent's; the output names the attempt and the model
 ```
+Moving a bounded task from your own route: settle your open ticket `blocked` with its note, then the first command.
 
 | Attempt | Who | Model · effort |
 |---|---|---|
 | 1 | fresh `organic-implementer` | sonnet · high |
-| 2–4 | **the same** implementer, resumed with `SendMessage` and the findings | (its own) |
+| 2–4 | **the same** implementer, resumed with `SendMessage` and the findings; a fresh one when the previous attempt was yours | (its own) |
 | 5–6 | fresh implementer | opus · high |
 | 7 | denied — reopen the design (amend, approve, regenerate) | — |
 
@@ -35,5 +38,5 @@ envelope". Batch every finding into one message.
 
 ## While it runs
 
-Wait. The tree is the implementer's until it returns; your next read of it is the envelope.
+Wait. The tree is the sub-agent's until it returns; your next read of it is the envelope.
 When it returns: card: ingest.

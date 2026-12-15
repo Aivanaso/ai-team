@@ -1,6 +1,6 @@
 # Card: ingest
 
-> Read when: a ticket is open and the sub-agent has returned.
+> Read when: a ticket is open and the sub-agent has returned (your own implementer ticket settles by card: implement).
 
 An envelope is a **claim**; the tree is the proof. Before settling:
 
@@ -20,7 +20,7 @@ ai-team settle <ticket> --outcome <ok|warning|needs_input|blocked|failed|infra-d
   --model <alias> [--tokens <n> --tool-uses <n> --duration <seconds>] [--report <path.md>]
 ```
 Pass the three figures together when the notification is in view, none otherwise (stored as
-`not recorded`). When they arrive later: `ai-team figures <ticket> --tokens <n> --tool-uses <n>
+`not recorded`); an implementer ticket of yours (`by: orchestrator`) takes none and `figures` refuses it. When they arrive later: `ai-team figures <ticket> --tokens <n> --tool-uses <n>
 --duration <seconds>`, also after `close`: `close` lists each ticket still lacking them, with
 `--task <closed task>` in the command (ticket ids restart in every task); run that line as printed.
 A death without an envelope is `infra-death` (no figures; it does not count as an attempt):

@@ -8,12 +8,13 @@ orchestrator keeps only the decisions that need judgment.
 
 The orchestrator (your AI coding tool's main conversation) classifies each request aloud,
 writes the design **with** you when the change is large, and delegates each phase of a
-generated plan to a sub-agent. What must always happen is not asked of the model — it is
+generated plan to a sub-agent; on a bounded change it implements the phase itself, under a
+ticket the machine records, and the user's "delega" moves a task to the sub-agent. What must always happen is not asked of the model — it is
 taken away from it and given to the machine.
 
 ```
 request ─► classify aloud ─┬─ question        → answer, nothing saved
-                           ├─ bounded change  → 4 approved lines → one-phase plan → implementer
+                           ├─ bounded change  → 4 approved lines → one-phase plan → the orchestrator implements it
                            └─ large change    → map pass → design (approved by you) → threat-model?
                                                 → scope pass → plan generated → phase by phase
 each phase: implementer (attempt 1..6) → tier from the diff → reviewer [+ security] → commit
@@ -38,7 +39,7 @@ pass — the orchestrator never writes it.
 
 ### Attempts, not re-briefs
 
-Per phase: attempt 1 is a fresh implementer; attempts 2–4 resume the same implementer with the
+Per phase: attempt 1 is a fresh implementer (on a bounded task, the orchestrator's own attempt); attempts 2–4 resume the same implementer with the
 reviewer's findings; 5–6 are a fresh implementer on the stronger model; a 7th is denied — the
 design is reopened. Findings that do not decrease between attempts mean the fix class is wrong.
 

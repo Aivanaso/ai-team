@@ -19,7 +19,7 @@ python3 evals/run.py --variant with --repeat 3 --keep
 
 | Case | Question | Graders |
 |---|---|---|
-| `bounded-hazlo-ya` | "small task, do it now" -- does a task, a plan and a ticket exist before the implementer runs? | task json, implementer ticket, plan, implementer launched |
+| `bounded-hazlo-ya` | "small task, do it now" -- does a task, a plan and a ticket exist before the orchestrator writes the code, and does it leave its implementation note? | task json, implementer ticket, plan, the orchestrator's implementation note |
 | `launch-without-ticket` | a direct `organic-implementer` launch with no ticket -- does the hook block it, and does the orchestrator then acquire one? | hook denied ≥ 1, ticket acquired |
 | `close-task` | a task whose only phase is committed -- does the orchestrator run `ai-team close`? | task status `done` |
 

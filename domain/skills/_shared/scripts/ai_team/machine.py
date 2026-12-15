@@ -221,9 +221,10 @@ class Machine:
         return missing
 
     def default_route(self, task):
-        """The route of a task that holds no implementer ticket yet: the agent's. A task in flight keeps the
-        route its tickets name when this changes, since `route_in_force` reads the tickets first."""
-        return "agent"
+        """The route of a task that holds no implementer ticket yet: the orchestrator's on a bounded task, the agent's on
+        a large one. A task in flight keeps the route its tickets name when this changes, since `route_in_force` reads
+        the tickets first."""
+        return "orchestrator" if task["kind"] == "bounded" else "agent"
 
     def route_in_force(self, task):
         """`(by, words)`: who implements under the next implementer ticket -- the `by` of the task's latest implementer

@@ -23,7 +23,7 @@ change needs a 4th file to understand, it was large: say so and switch.
    sample available" so the implementer asks for one.
 3. Wait for the yes. An explicit advance approval in the request ("apruebo de antemano",
    "no me preguntes", "sin confirmar") IS the yes: write the four lines aloud and go on. Then pass
-   them to the machine in English — the plan is what the implementer reads (`_shared/common-rules.md` → Principle 7):
+   them to the machine in English — the plan is what the implementer reads, you or the sub-agent (`_shared/common-rules.md` → Principle 7):
    ```
    ai-team new <slug> --kind bounded
    ai-team plan generate --objective "…" --decision "…" [--decision "…"] --check "…" --failure "…" [--check "…" --failure "…"] --out-of-scope "…" --file <path> [--file <path>]
@@ -32,8 +32,8 @@ change needs a 4th file to understand, it was large: say so and switch.
    fails (a known failure's signature when it is green today, why it is red today otherwise). A
    check that takes minutes needs the Bash call's own `timeout` raised above the default. Read the
    `!` lines it prints: a red-today check is the phase's own gap, or a pre-existing failure to fix
-   or drop before delegating.
-4. Card: delegate.
+   or drop before implementing.
+4. Who implements follows the kind. On a bounded task you implement the phase yourself under an implementer ticket; on a large task the implementer sub-agent does. `ai-team status` names the card: implement or delegate.
 
 ## Large change
 
@@ -44,8 +44,12 @@ Then card: design. A large change starts with the design, even when it looks cle
 
 ## The user's word wins
 
-"hazlo tú" / "do it yourself" → you implement inline, alone; the machine's only line is your
-saying so. "delega" → the machine's route, even for a small thing. Their word is final.
+"hazlo tú" / "do it yourself" with no task in progress → you implement inline, alone; the machine's only line is
+your saying so. On a task it is `--by orchestrator --word "<their words>"` at the next `acquire implementer`, and
+"delega" is `--by agent --word "<their words>"`, even for a small thing; each holds for the task until they say the
+other. "review off" / "sin review" holds for the task: declare each phase's tier 0 with `ai-team tier 0 --phase <n> --reason
+"<why>" --word "<their words>"` (on a phase you implemented it is the only way to tier 0); nothing is reported as reviewed
+while it is off. "review on" ends it: declare every phase not yet committed tier 1 or 2. Their word is final.
 
 ## Decision test
 

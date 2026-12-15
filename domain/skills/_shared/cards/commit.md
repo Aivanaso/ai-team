@@ -13,8 +13,9 @@ At any tier the phase's files must still hold what the implementer settled: run 
 
 ## The commit — the one thing you do to the tree
 
-1. Stage exactly the phase's files, by path: `git status --porcelain` ∩ (expected files ∪
-   artifacts). A dirty path outside the set belongs to someone else and stays unstaged.
+1. Stage exactly the phase's files, by path, after `--` (`git add -- <paths>`, so no name is read as an option): the set `acquire reviewer` printed as `group_files` (the expected files plus
+   every path the phase changed), or at tier 0 the expected files and the paths the final `settle` listed as changed. A dirty
+   path outside the set belongs to someone else and stays unstaged.
 2. One Conventional Commit per phase (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`),
    body in plain words, authored by the user alone (no trailer names an AI). `git push` waits
    for the user's word.

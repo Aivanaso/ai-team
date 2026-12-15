@@ -19,7 +19,7 @@ class LensCase(ProjectCase):
         self.ai("new", "demo", "--kind", "bounded")
         self.ai("plan", "generate", "--objective", "x", "--file", "src/app.py", "--check", "true",
                 "--failure", "never green when the shell is broken")
-        self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.ai("settle", "t1", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
         self.ai("tier", "2", "--phase", "1", "--reason", "parses untrusted input")
 
@@ -58,7 +58,7 @@ class PriorReportHint(ProjectCase):
                 "--failure", "never green when the shell is broken")
 
     def implement(self, outcome):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.ai("settle", out.split()[1], "--outcome", outcome, "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
 
     def test_first_attempt_never_reached_review_so_the_second_is_a_full_pass(self):
@@ -97,7 +97,7 @@ class LedgerNotIgnored(LensCase):
         report = self.write(".ai-team/reviews/t2.md", receipt_block(full_receipt(
             [{"id": "F-1", "severity": "CRITICAL", "confidence": "high", "evidence": "executed", "file": "src/app.py", "line": 1, "claim": "c"}], tier=2)))
         self.ai("settle", "t2", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1", "--report", report)
-        self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.ai("settle", "t3", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
 
     def test_machine_writes_under_ai_team_do_not_move_the_tree(self):
@@ -146,7 +146,7 @@ class TreeFingerprint(LensCase):
         report = self.write(".ai-team/reviews/t2.md", receipt_block(full_receipt(
             [{"id": "F-1", "severity": "CRITICAL", "confidence": "high", "evidence": "executed", "file": "src/app.py", "line": 1, "claim": "c"}], tier=2)))
         self.ai("settle", "t2", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1", "--report", report)
-        self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.write("src/app.py", "VALUE = 2\n")
         self.ai("settle", "t3", "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1", "--duration", "1")
         self.assertNotEqual(self.ticket("t3")["tree"], self.ticket("t1")["tree"])
@@ -181,7 +181,7 @@ class PhaseCase(ProjectCase):
                 "--failure", "never green when the shell is broken")
 
     def implement(self, writes=None, outcome="ok"):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         for path, text in (writes or {}).items():
             self.write(path, text)
         ticket = out.split()[1]
@@ -311,7 +311,7 @@ class PhaseBaseline(PhaseCase):
     def test_the_first_acquire_records_it_when_no_extract_came_first(self):
         self.assertNotIn("baseline", self.phase())
         self.write("src/early.py", "x = 1\n")
-        self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         first = self.phase()["baseline"]
         self.assertEqual(first, worktree.fingerprint(self.root))
         self.ai("phase", "extract", "1")  # a later extract does not move it
@@ -323,7 +323,7 @@ class PhaseBaseline(PhaseCase):
         self.ai("phase", "extract", "1")
         first = self.phase()["baseline"]
         self.write("src/app.py", "VALUE = 2\n")
-        self.ai("acquire", "implementer", "--phase", "1")
+        self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.assertEqual(self.phase()["baseline"], first)
 
     def test_every_attempt_keeps_it_whatever_its_outcome(self):
@@ -521,7 +521,7 @@ class ChangedPaths(PhaseCase):
     ticket prints them and refuses nothing; the strict comparison fails closed and names what is missing."""
 
     def acquire(self):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         return out.split()[1]
 
     def settle(self, ticket, *extra):
@@ -769,7 +769,7 @@ class LensGroupFiles(PhaseCase):
 
     def test_a_path_the_phase_deleted_is_marked_so_the_lens_does_not_read_it(self):
         self.ai("plan", "amend", "--phase", "1", "--reason", "removes a file", "--file", "README.md")
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         os.remove(os.path.join(self.root, "README.md"))
         self.ai("settle", out.split()[1], *SETTLE)
         self.ai("tier", "1", "--phase", "1", "--reason", "code")
@@ -777,7 +777,7 @@ class LensGroupFiles(PhaseCase):
         self.assertRegex(out, r"README\.md\s+\[deleted\]")
 
     def test_an_amendment_made_while_the_ticket_was_open_prints_with_its_files_reason_and_ticket(self):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.ai("plan", "amend", "--phase", "1", "--reason", "needs a migration", "--file", "migrations/")
         self.write("migrations/001.sql", "select 1;\n")
         self.ai("settle", out.split()[1], *SETTLE)
@@ -800,7 +800,7 @@ class LensGroupFiles(PhaseCase):
         self.assertIn("since ticket t1 was issued, the phase's first implementer ticket", out)
 
     def test_an_amendment_reason_is_printed_as_a_stored_tier_word_is(self):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.ai("plan", "amend", "--phase", "1", "--reason", "placeholder", "--file", "docs/b.md")
         task = self.task()
         task["phases"][0]["amendments"][-1]["reason"] = "esc \x1b[2J bell \x07 " + "y" * 300  # written by hand into the JSON
@@ -832,7 +832,7 @@ class LensGroupFiles(PhaseCase):
         self.assertNotIn("before the attempt", out)
 
     def test_an_amendment_reason_is_printed_as_one_line(self):
-        _, out, _ = self.ai("acquire", "implementer", "--phase", "1")
+        _, out, _ = self.ai("acquire", "implementer", "--phase", "1", "--by", "agent", "--word", "delega")
         self.ai("plan", "amend", "--phase", "1", "--reason", "placeholder", "--file", "docs/b.md")
         task = self.task()
         task["phases"][0]["amendments"][-1]["reason"] = "a reason with\nnewline and INJECT"  # written by hand into the JSON

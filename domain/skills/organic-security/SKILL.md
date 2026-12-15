@@ -39,7 +39,7 @@ Application code is read to find vulnerabilities; the report is the only file wr
 | `mode: threat-model` AND `design` absent or unreadable | `status: blocked`, cite the path. |
 | `mode: threat-model` AND the design's `security` frontmatter is not `pending` | `status: warning`, still run; note it in `risks` (the orchestrator decides). |
 | `mode: code-audit` AND `group_files` or `phase_file` missing | `status: blocked`, name the field. |
-| `mode: code-audit` AND `group_files` empty or none exist | `status: ok`, `lenses.security.status: pass`, "no candidate changes to audit". |
+| `mode: code-audit` AND `group_files` empty or none exist (a `[deleted]` entry is a path confirmed absent, not a missing file, so a group holding only `[deleted]` entries is not empty: it still gets the measures check) | `status: ok`, `lenses.security.status: pass`, "no candidate changes to audit". |
 | `report_destination` absent | `status: blocked` — the report is the product. |
 | `security_touchpoints` absent (threat-model) | infer from the design text via the nine slugs; the Temporal Invariant Sweep and the Seam & Failure Sweep run regardless. |
 | ≥ 1 CRITICAL, any confidence | `lenses.security.status: findings`, base `status: warning`. |
@@ -61,7 +61,7 @@ Application code is read to find vulnerabilities; the report is the only file wr
 ### Mode code-audit
 
 1. Read the protocols. Validate `mode`, `project_root`, `design`, `phase_file`, `group_files`, `tier`, `tier_reason`, `report_destination`.
-2. Read the design's `## Security` (the measures) and the phase file; resolve and read every `group_files` file in full plus up to 10 1-hop callers; `git -C {project_root}` for any inspection.
+2. Read the design's `## Security` (the measures) and the phase file; resolve and read every `group_files` file in full plus up to 10 1-hop callers, reading each entry as `ai-team acquire` printed it (a name in single quotes is read literally, a name in `$'...'` is bash escape form, a `[deleted]` path is confirmed absent and not read; the quotes are not part of the name); `git -C {project_root}` for any inspection.
 3. Read `config.yaml`; run `test_commands.security` if declared, else note "not configured (skipped)".
 4. Measures first: for each `## Security` bullet, find its implementation in the candidate (`file:line`) or record the CRITICAL/MAJOR finding the Hard Rules prescribe.
 5. The five categories on `group_files`; the enforcement-wiring check (every new guard ships its executor).

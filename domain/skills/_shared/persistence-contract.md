@@ -35,8 +35,9 @@ side effect (`machine.md` → "Engram mirror"); every decision reads the files. 
 | `retros/*.md` | organic-retro | humans |
 | `tech-debt.md` | the machine (`settle --defer`, `debt fix`) | the orchestrator, humans |
 
-Application source files are written by `organic-implementer` alone, bounded by the phase's
-`allowed_edit_roots`. Commits are created by the orchestrator alone, after `ai-team
+Application source files are written by the phase's implementer: `organic-implementer` bounded by the phase's
+`allowed_edit_roots`, or, on the orchestrator's route (a bounded task's default), the orchestrator under its own implementer ticket, where the plan's expected
+files (widened by `plan amend --file`) are the boundary and `settle` refuses an `ok` while a changed path lies outside them. Commits are created by the orchestrator alone, after `ai-team
 commit-check` (cards → commit).
 
 ## Rules

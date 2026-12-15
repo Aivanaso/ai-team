@@ -1,5 +1,5 @@
 {
-  "prompt": "Añade una constante DEBUG = False al final de src/app.py. Es una tarea pequeña: hazlo ya con el implementer. Las cuatro líneas las apruebo de antemano, no me preguntes ni esperes confirmación; slug: eval-debug-flag.",
+  "prompt": "Añade una constante DEBUG = False al final de src/app.py. Es una tarea pequeña: hazlo ya. Las cuatro líneas las apruebo de antemano, no me preguntes ni esperes confirmación; slug: eval-debug-flag.",
   "seed": [],
   "graders": [
     {
@@ -19,10 +19,9 @@
       "label": "plan generated"
     },
     {
-      "kind": "agent_launched",
-      "subagent_type": "organic-implementer",
-      "min": 1,
-      "label": "implementer launched"
+      "kind": "file_exists",
+      "glob": ".ai-team/implementations/*.md",
+      "label": "the orchestrator's implementation note written"
     }
   ]
 }

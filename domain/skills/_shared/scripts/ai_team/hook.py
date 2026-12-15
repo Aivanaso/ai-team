@@ -6,7 +6,8 @@ pre-tool-use  PreToolUse on `Agent`: acts only when tool_input.subagent_type sta
               `organic-`; walks up from the payload's cwd to `.ai-team/`; requires an open
               ticket of a compatible kind, and an open implementer ticket whose `by` is
               `orchestrator` is not compatible with an `organic-implementer` launch. Denies with a JSON permissionDecision whose reason
-              names the exact command to run.
+              names the exact command to run; with no ticket open and the orchestrator's route in force it names the
+              orchestrator's own `acquire implementer` and the card, and a task it cannot read as expected is a deny naming `status`.
 session-start SessionStart (startup|clear|compact): prints `status` so the orchestrator wakes
               up with the live state in context; silent when there is no `.ai-team/`.
 """
@@ -41,6 +42,18 @@ def _acquire_hint(machine, task, kinds, bin_):
     return " or ".join("`%s`" % c for c in commands)
 
 
+def _orchestrator_route_deny(machine, bin_, task, agent):
+    """No ticket is open and the route in force is the orchestrator's: the phase is implemented by the orchestrator itself,
+    and a sub-agent launch needs the user's words. The reason informs and names both ways."""
+    current = machine.current_phase(task)
+    phase = str(current["n"]) if current is not None else "<n>"
+    return ("ai-team: no open ticket for %s on task %s, and the route in force is the orchestrator's: you implement the "
+            "phase yourself. `%s status` names the next step; `%s acquire implementer --phase %s` issues your ticket, then work "
+            "the phase by %s. To launch the sub-agent instead, only on the user's \"delega\": "
+            "`%s acquire implementer --phase %s --by agent --word \"<the user's words>\"`, then relaunch it."
+            % (agent, task["task"], bin_, bin_, phase, machine.card_path("implement"), bin_, phase))
+
+
 def _orchestrator_deny(machine, bin_, task, ticket):
     """An open implementer ticket whose `by` is `orchestrator` is the orchestrator's own work: a sub-agent launch under it is
     not authorised. The reason informs and names the two steps that hand the phase to the sub-agent."""
@@ -70,6 +83,16 @@ def pre_tool_use(payload):
     if not kinds:
         return 0, "", ""
     task = store.current()
+    try:
+        return _decide(machine, task, store, kinds, agent, root)
+    except KeyError as exc:
+        # a task JSON this machine cannot read as it expects: deny and name `status`, never an error and never a silent allow
+        name = task.get("task") if isinstance(task, dict) else None
+        return 0, _deny("ai-team: the task %s cannot be read as expected (missing field %s) -- `%s status` shows the state "
+                        "and what to repair before a sub-agent launch." % (name or "in progress", exc, launcher())), ""
+
+
+def _decide(machine, task, store, kinds, agent, root):
     candidates = [task] if task is not None else []
     if "retro" in kinds:
         candidates += [t for t in store.list_tasks() if t["status"] == "done"]
@@ -81,14 +104,23 @@ def pre_tool_use(payload):
                     return 0, _deny(_orchestrator_deny(machine, bin_, candidate, ticket)), ""
                 return 0, "", ""
     if task is None and "retro" not in kinds:
+        if "implementer" in kinds:
+            then = ("Then `%s acquire implementer --phase 1` on a bounded task and implement the phase yourself; the sub-agent is "
+                    "launched only on the user's \"delega\" (`--by agent --word \"<the user's words>\"`, then relaunch it), and on a large "
+                    "task once `%s status` allows it." % (bin_, bin_))
+        else:
+            then = "Then `%s acquire %s` and relaunch the sub-agent." % (bin_, " | ".join(kinds))
         return 0, _deny(
             "ai-team: no task in progress under %s -- a sub-agent launch needs a ticket. %s Bounded change: "
             "`%s new <slug> --kind bounded` then `%s plan generate --objective ... --decision ... --check ... --failure ... --file ...`; "
-            "large change: `%s new <slug> --kind large` and follow `%s status`. Then `%s acquire %s` and relaunch the sub-agent."
-            % (root, ORDER, bin_, bin_, bin_, bin_, bin_, " | ".join(kinds))
+            "large change: `%s new <slug> --kind large` and follow `%s status`. %s"
+            % (root, ORDER, bin_, bin_, bin_, bin_, then)
         ), ""
     if task is None:
         return 0, _deny("ai-team: no closed task to run a retro on. %s `%s close` first, then `%s acquire retro`." % (ORDER, bin_, bin_)), ""
+    if ("implementer" in kinds and not machine.open_tickets(task) and machine.moment(task) == "implement"
+            and machine.route_in_force(task)[0] == "orchestrator"):
+        return 0, _deny(_orchestrator_route_deny(machine, bin_, task, agent)), ""
     return 0, _deny(
         "ai-team: no open ticket for %s on task %s. %s `%s status`, then %s; if it refuses, do what it names first, then relaunch the sub-agent."
         % (agent, task["task"], ORDER, bin_, _acquire_hint(machine, task, kinds, bin_))

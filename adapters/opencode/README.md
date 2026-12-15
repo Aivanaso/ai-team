@@ -31,7 +31,7 @@ Installs the ai-team organic evidence-tiered delegation framework into OpenCode 
 ## Usage
 
 1. Select the **`orchestrator`** agent in OpenCode
-2. Talk to it directly — there are no slash commands. It classifies every request aloud (question · bounded · large), designs large changes with you, runs the `ai-team` machine (`~/.config/opencode/skills/_shared/scripts/ai-team`) and delegates each phase (cards: `~/.config/opencode/skills/_shared/cards/`).
+2. Talk to it directly — there are no slash commands. It classifies every request aloud (question · bounded · large), designs large changes with you, runs the `ai-team` machine (`~/.config/opencode/skills/_shared/scripts/ai-team`) implements a bounded task's phase itself under its own implementer ticket and delegates a large task's phases (cards: `~/.config/opencode/skills/_shared/cards/`).
 
 **Not covered on OpenCode:** the two Claude Code hooks (a launch without a ticket is denied; `status` printed at session start). On OpenCode the machine is the same but the discipline of calling it stays in `AGENTS.md` prose — see `.ai-team/tech-debt.md` in this repo for the pending OpenCode pass.
 

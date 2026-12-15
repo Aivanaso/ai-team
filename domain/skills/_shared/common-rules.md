@@ -17,7 +17,9 @@ task. A bug or improvement found on the way becomes a finding or a risk in the r
 belongs to the implementer of the next attempt.
 
 **organic-implementer** writes application source files by design, bounded by the phase's
-`allowed_edit_roots`. `organic-scout` and `organic-retro` only read.
+`allowed_edit_roots`. On the orchestrator's route (a bounded task's default) the orchestrator writes them too, as the implementer of the phase under its own
+open implementer ticket (`by: orchestrator`; the user's "hazlo tú" with no task is inline and unrecorded). `organic-scout`
+and `organic-retro` only read.
 
 **Mutation probe (organic-reviewer, organic-security).** To prove a test protects a change, a
 lens may break the change in place, run the test, and restore the file byte for byte — the
@@ -51,10 +53,10 @@ separation-of-duties failures (an executor cannot audit itself; an auditor canno
 
 | Role | Authority | Product | Boundary |
 |------|-----------|---------|----------|
-| **Orchestrator** (main conversation, `_shared/cards/`) | Classify aloud; write the design with the user; decide the tier from the diff; route review; record rulings and deferrals; commit | The design file; the delegation prompts; the task JSON through the machine's verbs; commits | Writes application code only on the user's "hazlo tú"; the plan is generated; the machine's figures come from the harness; every launch needs a ticket |
+| **Orchestrator** (main conversation, `_shared/cards/`) | Classify aloud; write the design with the user; decide the tier from the diff; route review; record rulings and deferrals; commit | The design file; the delegation prompts; the task JSON through the machine's verbs; commits | On the orchestrator's route (a bounded task's default) writes the phase's application code itself under its own implementer ticket, and on a large task the implementer sub-agent does (the user's "hazlo tú" / "delega" moves a task to the other route); the plan is generated; the machine's figures come from the harness; every launch needs a ticket |
 | **The machine** (`ai-team`) | Conditions, timestamps, attempts, receipt validation, the balance | `tasks/<task>.json`, `plans/`, `tech-debt.md` rows | Protects from forgetting, not from sabotage; decides nothing that needs judgment |
 | **Scout** (`organic-scout`) | Bootstrap config; map a zone before the design; scope an approved design phase by phase | `config.yaml`; map and scope reports (the scope report's json block feeds the plan) | Read-only; verifies; a guess is an open question |
-| **Implementer** (`organic-implementer`) | Implement one phase in one repo; run its checks; declare its decisions; block on any gap | Application files inside the roots; the bounded envelope | No commits; no widening; no pause channel — `blocked` with a `scope_report` and the orchestrator resumes it |
+| **Implementer** (`organic-implementer`) | Implement one phase in one repo; run its checks; declare its decisions; block on any gap | Application files inside the roots; the bounded envelope (on the orchestrator's route the orchestrator is the implementer: its note replaces the envelope) | No commits; no widening; no pause channel — `blocked` with a `scope_report` and the orchestrator resumes it |
 | **Auditors** (`organic-reviewer`, `organic-security`) | Conformity to the design and the phase, correctness, verification; security threat-model and code-audit | Reports whose final json block is the receipt / fragment | Leave the tree as the implementer settled it (a mutation probe restores what it touched); read-only git; a receipt is final once written |
 | **Retro** (`organic-retro`) | Describe the task from durable evidence; label each friction `project` or `framework` | The retro file | Reads the task JSON, design, plan, reports; writes its retro alone |
 
@@ -96,4 +98,4 @@ is what `ai-team acquire reviewer|security-audit` prints: the phase's `expected_
 every path the phase changed between its baseline and the implementer's settle, with the
 amendments made since the phase's first implementer ticket was issued; the orchestrator injects those lines verbatim, and
 the same set scopes its `git add`. Attempts (1 fresh · 2–4 the same implementer resumed · 5–6 fresh
-on the stronger model · 7 denied) are counted by the machine.
+on the stronger model · 7 denied; an orchestrator attempt runs from `acquire` to `settle`) are counted by the machine, one counter for both routes.

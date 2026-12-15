@@ -138,8 +138,8 @@ a named finding that is still open, or a new inconsistency introduced by the fix
 delta pass for the same objective's finding set — a delta pass finding a CRITICAL is itself the
 full-re-review trigger (`_shared/cards/review.md`; a non-decreasing finding count reopens the design — Delta
 re-validation). Note this in the executive summary and in `risks`: "delta pass found a CRITICAL
-— escalate to a full re-review, not a further delta." The orchestrator re-engages
-`organic-implementer`, then delegates a full pass (no `prior_report` injected) rather than
+— escalate to a full re-review, not a further delta." The next implementer attempt
+fixes it (the orchestrator's own on its route, `organic-implementer` on the agent's), then the orchestrator delegates a full pass (no `prior_report` injected) rather than
 another DELTA MODE run.
 
 ## Compilation/Lint Passes But Code Is Wrong

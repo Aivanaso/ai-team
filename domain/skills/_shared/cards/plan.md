@@ -28,10 +28,10 @@ Under `strict_tdd` the machine adds the test mirror of every expected file, and 
           tests: "<mirrored test directory>/"
           suffix: "<optional stem suffix>"   # or prefix: "<optional stem prefix>"
 
-## 3. Read the `!` lines, then verify before the first delegation
+## 3. Read the `!` lines, then verify before the first attempt
 
 The machine prints one `!` line per check that needs your judgment:
-- **red today** — the scout's `red_reason` says the phase itself turns it green. Agree, or the check is a pre-existing failure: fix the baseline or drop the check before delegating.
+- **red today** — the scout's `red_reason` says the phase itself turns it green. Agree, or the check is a pre-existing failure: fix the baseline or drop the check before implementing.
 - **not calibrated** — run the command yourself, then record it so the machine keeps it: `ai-team plan amend --phase <n> --reason "ran it: <what it showed>" --check "<cmd>" --failure "<how it fails>"`. A phase with no calibrated check does not reach an implementer.
 
 Then:
@@ -48,5 +48,5 @@ An implementer that returns `blocked` with a scope report (a file it needs, a ch
 ai-team plan amend --phase <n> --reason "<what was missing and how it was proven>" [--file <path>]… [--check "<cmd>" --failure "<how it fails>"]…
 ai-team phase extract <n>
 ```
-Each `--check` runs now and enters the plan calibrated. Then the next attempt (card: delegate).
+Each `--check` runs now and enters the plan calibrated. Then the next attempt (card: implement on your route, delegate on the agent's).
 The plan file is the machine's: `plan amend` is the only way it changes.
