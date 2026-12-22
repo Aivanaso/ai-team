@@ -1,17 +1,21 @@
 """The ticket machine end to end through its CLI: every acquire condition is a case, the
 settlement rules, the commit gate, attempts, rulings, deferrals and the engram fallback."""
 
+import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import (
     DESIGN_ES, SCOPE_REPORT, STRICT_PREFIX_MIRROR, STRICT_UNIT_MIRROR, STRICT_WITHOUT_MIRROR, ProjectCase,
     finding, fragment, full_receipt, receipt_block, run, scope_report_listing,
 )
+from ai_team.store import atomic_write
 
 
 class NoProject(unittest.TestCase):
@@ -347,9 +351,8 @@ class TestMirrors(ProjectCase):
         self.assertEqual(self.read(self.task()["plan"]), before)
 
 
-class OutsideDesign(ProjectCase):
-    """A design file outside the project root: the three entry verbs accept it under one rule, store its
-    absolute real path, and refuse what they cannot trust."""
+class OutsideCase(ProjectCase):
+    """A project plus a directory beside it, where a design lives outside the project root."""
 
     def setUp(self):
         super().setUp()
@@ -382,6 +385,11 @@ class OutsideDesign(ProjectCase):
     def _assert_one_line_naming(self, err, text):
         self.assertEqual(len(err.splitlines()), 1, err)
         self.assertIn(text, err)
+
+
+class OutsideDesign(OutsideCase):
+    """A design file outside the project root: the three entry verbs accept it under one rule, store its
+    absolute real path, and refuse what they cannot trust."""
 
     def test_attach_accepts_an_outside_design_and_stores_its_real_path(self):
         self._large()
@@ -703,6 +711,232 @@ class OutsideDesign(ProjectCase):
     def test_new_shows_each_check_as_the_text_that_will_run(self):
         _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", self._approved_with_a_disguised_check())
         self._assert_disguise_visible(out)
+
+
+class OutsideFlow(OutsideCase):
+    """The verbs after the entry ones read and write the outside design in place: no copy in the project, no
+    link replaced, its permission bits kept, and a refused read or write reported in one line."""
+
+    DECISION = "Regla nueva."
+    AMEND = ("design", "amend", "--phase", "1", "--reason", "new rule", "--decision", DECISION, "--no-files", "no code")
+
+    def _acquire(self, kind):
+        _, out, _ = self.ai("acquire", kind)
+        return out.split()[1]
+
+    def _settle(self, ticket, report, text="# report\n", expect=0):
+        return self.ai("settle", ticket, "--outcome", "ok", "--model", "sonnet", "--tokens", "1", "--tool-uses", "1",
+                       "--duration", "1", "--report", self.write(report, text), expect=expect)
+
+    def _planned(self):
+        design = self._outside(status="approved")
+        self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        self.ai("plan", "generate", "--scope-skipped", "covered by the map")
+        return design
+
+    def _state(self, design, task_id="2026-09-05-demo"):
+        """The bytes of that task's JSON, of its plan (when there is one) and of the design."""
+        task = self._bytes(os.path.join(self.root, ".ai-team", "tasks", task_id + ".json"))
+        plan = json.loads(task)["plan"]
+        return (task, plan and self._bytes(os.path.join(self.root, plan)), self._bytes(design))
+
+    def _mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def test_a_large_task_runs_on_the_outside_design_in_place(self):
+        design = self._outside(security="pending")
+        self.ai("new", "2026-09-05-demo", "--kind", "large")
+        self.ai("design", "attach", design)
+        self._settle(self._acquire("security-threat-model"), ".ai-team/reviews/tm.md")
+        self.assertIn(b'security: "done"', self._bytes(design))
+        self.ai("design", "approve", design)
+        self.assertIn(b'status: "approved"', self._bytes(design))
+        self._settle(self._acquire("scout-scope"), ".ai-team/explorations/2026-09-05-demo-scope.md", SCOPE_REPORT)
+        self.ai("plan", "generate")
+        self.assertIn("design: %s" % design, self.read(self.task()["plan"]).splitlines())
+        self.assertEqual(self.plan()["design"], design)
+        self.ai("phase", "extract", "1")
+        phase_file = self.read(os.path.join(".ai-team", "plans", "2026-09-05-demo", "phase-1.md"))
+        self.assertIn("design `%s`" % design, phase_file)
+        self.assertEqual(json.loads(phase_file.split("```json\n")[1].split("\n```")[0])["design"], design)
+        self.ai(*self.AMEND)
+        decisions = self._bytes(design).decode("utf-8").split("## Decisiones")[1].split("## Diseño")[0]
+        self.assertIn("- " + self.DECISION, decisions)
+        self.assertEqual(self.task()["design"], design)
+        copies = [os.path.join(directory, name) for directory, _, names in os.walk(self.root) for name in names
+                  if b"## Contexto" in self._bytes(os.path.join(directory, name))]
+        self.assertEqual(copies, [])
+
+    def test_a_rewritten_design_keeps_its_permission_bits_and_a_new_file_keeps_0600(self):
+        design = self._planned()
+        self.assertEqual(self._mode(os.path.join(self.root, ".ai-team", "tasks", "2026-09-05-demo.json")), 0o600)
+        for index, mode in enumerate((0o640, 0o644)):
+            os.chmod(design, mode)
+            self.ai("design", "amend", "--phase", "1", "--reason", "new rule", "--decision", "Regla %d." % index,
+                    "--no-files", "no code")
+            self.assertEqual(self._mode(design), mode)
+
+    def _refuse_writes_outside(self):
+        os.chmod(self.elsewhere, 0o500)
+        self.addCleanup(os.chmod, self.elsewhere, 0o700)
+
+    def _assert_refused_write(self, err, design):
+        self._assert_one_line_naming(err, "design file %s cannot be written" % design)
+        self.assertNotIn(".ai-team-", err)  # the temporary file is the machine's business
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only directory")
+    def test_design_amend_on_a_read_only_directory_changes_nothing(self):
+        design = self._planned()
+        before = self._state(design)
+        self._refuse_writes_outside()
+        _, _, err = self.ai(*self.AMEND, expect=1)
+        self._assert_refused_write(err, design)
+        self.assertEqual(self._state(design), before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only directory")
+    def test_the_threat_model_settle_and_approve_on_a_read_only_directory_change_nothing(self):
+        for verb in ("settle", "approve"):
+            design = self._outside(verb + ".md", security="pending" if verb == "settle" else "not-needed")
+            task_id = "2026-09-05-demo-" + verb
+            self.ai("new", task_id, "--kind", "large", "--design", design)
+            ticket = self._acquire("security-threat-model") if verb == "settle" else None
+            before = self._state(design, task_id)
+            os.chmod(self.elsewhere, 0o500)
+            try:
+                if ticket:
+                    _, _, err = self._settle(ticket, ".ai-team/reviews/tm.md", expect=1)
+                else:
+                    _, _, err = self.ai("design", "approve", design, expect=1)
+            finally:
+                os.chmod(self.elsewhere, 0o700)
+            self._assert_refused_write(err, design)
+            self.assertEqual(self._state(design, task_id), before)
+            self.ai("pause")
+
+    def _overwrite_undecodable(self, design):
+        with open(design, "wb") as handle:
+            handle.write(b"---\nstatus: approved\nsecurity: pending\n---\n\xff\xfe\n")
+
+    def test_an_undecodable_design_is_unreadable_to_status_and_the_launch_gate_still_denies(self):
+        design = self._planned()
+        self._overwrite_undecodable(design)
+        _, out, _ = self.ai("status")
+        self.assertIn("Design: unreadable, file %s · Plan: 2 phases · Scope: skipped: covered by the map" % design, out.splitlines())
+        launch = json.dumps({"cwd": self.root, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"subagent_type": "organic-implementer"}})
+        _, out, err = self.ai("hook", "pre-tool-use", stdin=launch)
+        self.assertEqual(err, "")
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_write_verbs_refuse_an_undecodable_design_in_one_line(self):
+        design = self._planned()
+        self._overwrite_undecodable(design)
+        before = self._state(design)
+        for verb in (self.AMEND, ("plan", "generate", "--scope-skipped", "covered by the map")):
+            _, _, err = self.ai(*verb, expect=2)
+            self._assert_one_line_naming(err, design)
+            self.assertEqual(self._state(design), before)
+
+    def test_acquire_names_an_undecodable_design_and_the_read_error(self):
+        design = self._planned()
+        self._overwrite_undecodable(design)
+        before = self._state(design)
+        for kind in (("security-threat-model",), ("scout-scope",), ("implementer", "--phase", "1")):
+            _, _, err = self.ai("acquire", *kind, expect=2)
+            self._assert_one_line_naming(err, "design file %s cannot be read: 'utf-8' codec" % design)
+            self.assertEqual(self._state(design), before)
+
+    def test_the_threat_model_settle_refuses_an_undecodable_design_in_one_line(self):
+        design = self._outside(security="pending")
+        self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        ticket = self._acquire("security-threat-model")
+        self._overwrite_undecodable(design)
+        before = self._state(design)
+        _, _, err = self._settle(ticket, ".ai-team/reviews/tm.md", expect=2)
+        self._assert_one_line_naming(err, design)
+        self.assertEqual(self._state(design), before)
+
+    def test_a_scope_report_outside_the_project_is_still_refused(self):
+        design = self._planned()
+        scope = self._outside("scope.md", text=SCOPE_REPORT)
+        before = self._state(design)
+        _, _, err = self.ai("plan", "generate", "--scope", scope, expect=2)
+        self.assertIn("inside the project", err)
+        self.assertEqual(self._state(design), before)
+
+    def _new_on_a_path_that_becomes_a_link(self, index, directory, security):
+        """`new --design` records an inside path before its file exists; the path then becomes a link to a draft
+        in `directory`, inside the project or outside it."""
+        recorded = ".ai-team/designs/link-%d.md" % index
+        self.ai("new", "2026-09-05-demo-%d" % index, "--kind", "large", "--design", recorded)
+        target = os.path.join(directory, "target-%d.md" % index)
+        os.makedirs(directory, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(DESIGN_ES.format(security=security, security_body="No aplica."))
+        link = os.path.join(self.root, recorded)
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        os.symlink(target, link)
+        return recorded, link, target
+
+    def test_the_threat_model_settle_and_design_amend_write_through_a_recorded_link(self):
+        for index, directory in enumerate((os.path.join(self.root, "docs"), self.elsewhere)):
+            recorded, link, target = self._new_on_a_path_that_becomes_a_link(index, directory, "pending")
+            self._settle(self._acquire("security-threat-model"), ".ai-team/reviews/tm.md")
+            self.assertTrue(os.path.islink(link))
+            self.assertIn(b'security: "done"', self._bytes(target))
+            # a design that came approved: no `design approve` here records the real file in the link's place
+            approved = self._bytes(target).replace(b"status: draft", b"status: approved")
+            with open(target, "wb") as handle:
+                handle.write(approved)
+            self.ai("plan", "generate", "--scope-skipped", "covered by the map")
+            self.ai(*self.AMEND)
+            self.assertTrue(os.path.islink(link))
+            self.assertIn(("- " + self.DECISION).encode("utf-8"), self._bytes(target))
+            self.assertEqual(self.task()["design"], recorded)
+            self.ai("pause")
+
+    def test_attach_records_the_outside_file_a_recorded_inside_path_now_leads_to(self):
+        for index, by_target in enumerate((False, True)):
+            recorded, link, target = self._new_on_a_path_that_becomes_a_link(index, self.elsewhere, "not-needed")
+            _, out, _ = self.ai("design", "attach", target if by_target else recorded)
+            self.assertIn("design %s attached" % target, out)
+            self.assertEqual(self.task()["design"], target)
+            _, out, _ = self.ai("status")
+            self.assertIn("file %s" % target, out)
+            self.assertTrue(os.path.islink(link))
+            self.ai("pause")
+
+
+class KeptMode(unittest.TestCase):
+    """Keeping a rewritten file's permission bits never costs the write (D14)."""
+
+    def setUp(self):
+        directory = tempfile.mkdtemp(prefix="ai-team-mode-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        self.path = os.path.join(directory, "design.md")
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write("old\n")
+        os.chmod(self.path, 0o640)
+
+    def _written(self):
+        with open(self.path, encoding="utf-8") as handle:
+            return handle.read(), stat.S_IMODE(os.stat(self.path).st_mode)
+
+    def test_the_mode_is_set_on_the_open_file_never_by_name(self):
+        """A name can be swapped for a link to another file; an open descriptor cannot."""
+        with mock.patch("os.chmod", wraps=os.chmod) as chmod, mock.patch("os.fchmod", wraps=os.fchmod) as fchmod:
+            atomic_write(self.path, "new\n")
+        chmod.assert_not_called()
+        self.assertEqual([type(args[0]) for args, _ in fchmod.call_args_list], [int])
+        self.assertEqual(self._written(), ("new\n", 0o640))
+
+    def test_a_filesystem_that_refuses_the_mode_still_takes_the_write(self):
+        for code in (errno.EPERM, errno.EOPNOTSUPP):  # EPERM raises PermissionError
+            refusal = OSError(code, os.strerror(code))
+            with mock.patch("os.chmod", side_effect=refusal), mock.patch("os.fchmod", side_effect=refusal):
+                atomic_write(self.path, "new %d\n" % code)
+            self.assertEqual(self._written(), ("new %d\n" % code, 0o600))  # the mode the filesystem gave
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["design.md"])
 
 
 class LargeFlow(ProjectCase):

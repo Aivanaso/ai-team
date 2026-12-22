@@ -131,12 +131,23 @@ class Machine:
 
     # --- lookups -------------------------------------------------------------------
     def design_of(self, task):
+        """The task's design, or None: none recorded, no regular file at its path, or a file that cannot be read
+        or decoded -- `status` then says `unreadable` and the hooks keep answering."""
         if not task.get("design"):
             return None
         path = self.store.abs(task["design"])
         if not os.path.isfile(path):
             return None
-        return load_design(path)
+        try:
+            return load_design(path)
+        except MachineError:
+            return None
+
+    def _refuse_unreadable_design(self, task):
+        """A design that is there and cannot be read ends `acquire` with its path and the read error (exit 2),
+        where `design_of` would let the ticket conditions call it missing or not approved."""
+        if task.get("design") and os.path.isfile(self.store.abs(task["design"])):
+            load_design(self.store.abs(task["design"]))
 
     def phase(self, task, n):
         for phase in task["phases"]:
@@ -357,6 +368,8 @@ class Machine:
             phase_n = current["n"] if current else None
         if word is not None:
             word = user_word(word, "changing the route")
+        if kind in ("security-threat-model", "scout-scope", "implementer"):
+            self._refuse_unreadable_design(task)
         missing = self.conditions(task, kind, phase_n, by, word)
         if missing:
             raise MachineError("acquire %s refused:\n  - %s" % (kind, "\n  - ".join(missing)))

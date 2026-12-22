@@ -6,8 +6,10 @@ Phases are `### Fase N — Title` / `### Phase N — Title` blocks with `Entrega
 `Escenarios:`/`Scenarios:` bullets and `Check:` commands in backticks.
 """
 
+import os
 import re
 
+from ai_team.plan import printable_line
 from ai_team.store import MachineError, atomic_write, read_text, utc_now
 
 SECTION_ALIASES = {
@@ -66,9 +68,28 @@ def parse_frontmatter(text):
     return {}, text
 
 
+def _open_for_rewrite(path):
+    """`(real, text)`: the file `path` leads to, links followed, and its text. A write goes to `real`, so a
+    design reached through a link is changed where it is and the link stays a link."""
+    real = os.path.realpath(path)
+    try:
+        return real, read_text(real)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MachineError("design file %s cannot be read: %s -- restore it as readable UTF-8 text, then run the command again"
+                           % (printable_line(real), getattr(exc, "strerror", None) or exc), 2)
+
+
+def _rewrite(real, text):
+    try:
+        atomic_write(real, text)
+    except OSError as exc:  # `strerror` alone: the exception's own text names the temporary file
+        raise MachineError("design file %s cannot be written: %s -- make the file and its directory writable, then run the "
+                           "command again" % (printable_line(real), exc.strerror or exc))
+
+
 def set_frontmatter(path, updates):
     """Rewrite frontmatter keys in place (add the missing ones); the body is untouched."""
-    text = read_text(path)
+    real, text = _open_for_rewrite(path)
     lines = text.split("\n")
     if not lines or lines[0].strip() != "---":
         raise MachineError("%s has no frontmatter to update" % path)
@@ -87,7 +108,7 @@ def set_frontmatter(path, updates):
     for key, value in pending.items():
         lines.insert(end, '%s: "%s"' % (key, value))
         end += 1
-    atomic_write(path, "\n".join(lines))
+    _rewrite(real, "\n".join(lines))
 
 
 def bullets(lines):
@@ -280,7 +301,8 @@ def approve(path):
 def append_decisions(path, decisions):
     """Add each decision as a bullet at the end of the `## Decisiones` / `## Decisions` section;
     the rest of the file, frontmatter included, is untouched."""
-    lines = read_text(path).split("\n")
+    real, text = _open_for_rewrite(path)
+    lines = text.split("\n")
     start = None
     end = len(lines)
     for index, line in enumerate(lines):
@@ -297,4 +319,4 @@ def append_decisions(path, decisions):
     while last > start and not lines[last].strip():
         last -= 1
     lines[last + 1:last + 1] = ["- %s" % decision for decision in decisions]
-    atomic_write(path, "\n".join(lines))
+    _rewrite(real, "\n".join(lines))

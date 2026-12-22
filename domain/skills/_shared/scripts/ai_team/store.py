@@ -49,6 +49,9 @@ def find_root(start):
 
 
 def atomic_write(path, text):
+    """Replace `path` with `text` in one step. A rewritten file keeps the permission bits it had; a file
+    created here keeps the temporary file's 0600. Where the filesystem refuses to set those bits, the text is
+    written all the same, under the mode the filesystem gives."""
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -57,6 +60,10 @@ def atomic_write(path, text):
     try:
         with handle:
             handle.write(text)
+            try:  # by descriptor: a name could be swapped for a link to another file
+                os.fchmod(handle.fileno(), os.stat(path).st_mode & 0o777)
+            except OSError:
+                pass  # no file to replace yet, or a filesystem that refuses the mode: the write goes on
         os.replace(handle.name, path)
     except BaseException:
         if os.path.exists(handle.name):

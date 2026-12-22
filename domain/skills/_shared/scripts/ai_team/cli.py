@@ -186,7 +186,8 @@ def cmd_design_attach(args):
     recorded = task.get("design")
     if recorded and _real_file(store, recorded) != _real_file(store, stored):
         raise MachineError("task already has design %s -- edit that file, or fix the path by hand in the task JSON" % recorded)
-    if not recorded:
+    # an inside path that now leads outside: record the outside file's own path, which `status` prints
+    if not recorded or (os.path.isabs(stored) and not os.path.isabs(recorded)):
         task["design"] = stored
         store.save(task)
     print("design %s attached to %s (status %s, security %s)" % (task["design"], task["task"], design["status"], design["security"]))
