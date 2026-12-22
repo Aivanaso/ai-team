@@ -23,21 +23,30 @@ Claude Code installed. `python3` (standard library only) on `PATH`: it runs the 
 1. **Copies skills** from `domain/skills/` to `~/.claude/skills/{organic-implementer,organic-reviewer,organic-scout,organic-security,organic-retro}/` and `~/.claude/skills/_shared/` (protocols, `machine.md`, `cards/`, `scripts/ai-team` + the `ai_team/` package). The launcher is made executable and smoke-run.
 2. **Rewrites skill paths** in the installed `.md` files — relative `skills/_shared/…` references become `~/.claude/skills/_shared/…`, idempotently.
 3. **Copies agent files** to `~/.claude/agents/` (model and effort per worker live in their frontmatter).
-4. **Registers two hooks** in `~/.claude/settings.json` through `merge-hooks.py`: `PreToolUse` on `Agent` (a sub-agent named `organic-*` needs an open ticket, else the launch is denied with the exact command to run) and `SessionStart` on `startup|clear|compact` (prints `ai-team status` into the session's context). A backup `settings.json.bak-<UTC stamp>` is written first; every foreign hook and setting survives byte for byte; re-running is idempotent.
-5. **Injects the orchestrator stub** from `templates/CLAUDE.md` into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers.
+4. **Registers two hooks** in `~/.claude/settings.json` through `merge-hooks.py`: `PreToolUse` on `Agent` (a sub-agent named `organic-*` needs an open ticket, else the launch is denied with the exact command to run) and `SessionStart` on `startup|clear|compact` (with a task in progress it prints `ai-team status` into the session's context and names the `ai-team` skill; with a ledger and no task it prints one line saying the protocol is off and how the user turns it on; outside a project it is silent). A backup `settings.json.bak-<UTC stamp>` is written first; every foreign hook and setting survives byte for byte; re-running is idempotent.
+5. **Installs the `ai-team` skill** from `templates/skills/ai-team/` into `~/.claude/skills/ai-team/`: the orchestrator's rules, loaded when the user asks for the protocol.
+6. **Removes the block older versions injected** into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers. A file without the block is not rewritten, a missing file is not created, and a file with an opening marker and no closing one is left as it is with a warning.
 
 User content outside the markers, and every hook not ours, is never modified.
 
 ## How a session runs
 
-The stub tells the orchestrator to run `ai-team status` before any delegation and to read the
+The protocol is off by default: a session carries none of the orchestrator's rules until the
+user asks for them — `/ai-team`, "activa ai-team", "usa el protocolo". The skill then stays in
+force for that session until the user turns it off. A later session has it on again only while
+a task is in progress: the `SessionStart` hook prints the status and names the skill, so the
+protocol survives a new session and a compaction in the middle of a task. In a repository
+that has `.ai-team/` and no task, the hook prints one line saying the protocol is off and how it
+turns on; a change made there without asking for the protocol passes none of its gates.
+
+The skill tells the orchestrator to run `ai-team status` before any delegation and to read the
 one card the moment names (`~/.claude/skills/_shared/cards/<card>.md`). The machine's
 contract — verbs, ticket conditions, the task JSON, the inputs it parses — is
 `~/.claude/skills/_shared/machine.md`.
 
 ## Idempotency
 
-Safe to re-run after pulling. The installer replaces the stub between markers, wipes and
+Safe to re-run after pulling. The installer wipes and
 re-copies each skill directory, writes `~/.claude/.ai-team-manifest` and prunes paths a newer
 version no longer ships, and re-merges the hooks (removing its own handlers first, so two runs
 give a byte-identical `settings.json`).
@@ -52,5 +61,5 @@ this checkout's hooks — see `evals/README.md`.
 ```bash
 python3 adapters/claude-code/merge-hooks.py ~/.claude/settings.json adapters/claude-code/templates/hooks.json --remove
 ```
-Then remove the block between the markers in `~/.claude/CLAUDE.md`, and delete
-`~/.claude/skills/{organic-*,_shared}` and the framework's `~/.claude/agents/organic-*.md`.
+Then delete
+`~/.claude/skills/{organic-*,_shared,ai-team}` and the framework's `~/.claude/agents/organic-*.md`.

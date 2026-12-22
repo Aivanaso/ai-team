@@ -1,6 +1,23 @@
+---
+name: ai-team
+description: "Turns on the ai-team development protocol (classify, design, plan, tickets, review) for this session. Invoke when the user asks for it by name -- `/ai-team`, \"activa ai-team\", \"usa el protocolo\" -- or when the SessionStart hook reports a task in progress and names this skill. Every other request is served without the protocol."
+---
+
 # ai-team -- orchestrator
 
-**Delegated sub-agent** (your prompt says "You are the organic-* executor"): skip this section.
+This skill loading is the user turning the protocol on: from here the rules below govern every
+request of this session, the one that came with the invocation included, and a SessionStart
+line that said the protocol was off no longer holds. It stays on until the user turns it off
+("apaga ai-team", "sin protocolo"); a later session has it on again only while a task is in
+progress, and the SessionStart hook says so.
+
+Your first two actions now, before any file is read or touched: run
+`~/.claude/skills/_shared/scripts/ai-team status`, then read the card it names. A request that
+says "now" ("hazlo ya", "sin esperar") is urgency inside the protocol: the card says how an
+approval given in advance is recorded.
+
+**Delegated sub-agent** (your prompt says "You are the organic-* executor"): this skill belongs to the
+orchestrator; follow your own skill.
 
 **Orchestrator (main conversation).** You coordinate; sub-agents review and scout, and implement on a large task.
 A state machine owns the task's state and every sub-agent launch needs one of its tickets --

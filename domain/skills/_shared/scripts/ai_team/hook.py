@@ -8,8 +8,11 @@ pre-tool-use  PreToolUse on `Agent`: acts only when tool_input.subagent_type sta
               `orchestrator` is not compatible with an `organic-implementer` launch. Denies with a JSON permissionDecision whose reason
               names the exact command to run; with no ticket open and the orchestrator's route in force it names the
               orchestrator's own `acquire implementer` and the card, and a task it cannot read as expected is a deny naming `status`.
-session-start SessionStart (startup|clear|compact): prints `status` so the orchestrator wakes
-              up with the live state in context; silent when there is no `.ai-team/`.
+session-start SessionStart (startup|clear|compact): silent when there is no `.ai-team/`. With a
+              task in progress it prints `status` and names the `ai-team` skill, so the
+              orchestrator wakes up with the live state and its rules. With a ledger and no
+              task the protocol is off: it prints one line saying so and how the user turns
+              it on, plus the paused tasks.
 """
 
 import json
@@ -127,18 +130,32 @@ def _decide(machine, task, store, kinds, agent, root):
     ), ""
 
 
+PROTOCOL_OFF = (
+    "ai-team (SessionStart hook): this repository has an ai-team ledger and no task in progress. The protocol is off "
+    "until the `ai-team` skill loads in this session; the user loads it by asking for it (`/ai-team`), and from that "
+    "moment the skill's rules govern the session. Before that, when the user asks for a change to this repository you "
+    "may say, in one line, that the protocol is available."
+)
+
+
 def session_start(payload):
     root = find_root(payload.get("cwd") or ".")
     if root is None:
         return 0, "", ""
     store = Store(root)
-    machine = Machine(store)
     task = store.current()
-    text = machine.status_text(task)
     paused = store.paused()
+    paused_line = ""
     if paused:
-        text += "\nPaused: %s" % ", ".join("%s (%s)" % (t["task"], t.get("pending_question") or "no question recorded") for t in paused)
-    return 0, "ai-team status (SessionStart hook; run the machine as `%s <verb>`):\n%s\n" % (launcher(), text), ""
+        paused_line = "\nPaused: %s" % ", ".join("%s (%s)" % (t["task"], t.get("pending_question") or "no question recorded") for t in paused)
+    if task is None:
+        return 0, PROTOCOL_OFF + paused_line + "\n", ""
+    text = Machine(store).status_text(task) + paused_line
+    return 0, (
+        "ai-team status (SessionStart hook; run the machine as `%s <verb>`):\n%s\n"
+        "A task is in progress, so the protocol is on. Load the `ai-team` skill before anything else: it carries the orchestrator's rules.\n"
+        % (launcher(), text)
+    ), ""
 
 
 def run(event, stdin_text):

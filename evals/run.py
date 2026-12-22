@@ -2,7 +2,8 @@
 """evals/run.py -- layer-3 tests: does the ORCHESTRATOR obey, with a real (cheap) model?
 
 Each case under evals/cases/<name>/ is a prompt against a throwaway copy of its fixture
-project, run twice: `without` the rule (no hooks, no stub in CLAUDE.md) and `with` it. The
+project, run twice: `without` the rule (no hooks, no skill) and `with` it (the hooks, the `ai-team` skill
+installed in the fixture, and the prompt sent as `/ai-team <prompt>`: the user turning the protocol on). The
 organic-* agents are replaced by stubs (`--agents`) that write a marker file and answer
 "ok", so only the orchestrator is under test. Graders read three sources -- the stream-json
 events (Agent tool uses and their subagent_type), the disk (.ai-team/tasks, plans, stub
@@ -33,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SCRIPTS = os.path.join(REPO, "domain", "skills", "_shared", "scripts")
 LAUNCHER = os.path.join(SCRIPTS, "ai-team")
-STUB_TEMPLATE = os.path.join(REPO, "adapters", "claude-code", "templates", "CLAUDE.md")
+SKILL_TEMPLATE = os.path.join(REPO, "adapters", "claude-code", "templates", "skills", "ai-team", "SKILL.md")
 AGENTS_FILE = os.path.join(HERE, "stubs", "agents.json")
 CASES_DIR = os.path.join(HERE, "cases")
 DENY_MARK = "ai-team: no"
@@ -55,12 +56,15 @@ def settings_for(variant):
     return {"permissions": {"defaultMode": "bypassPermissions"}, "hooks": hooks}
 
 
-def claude_md_for(variant):
-    if variant == "without":
-        return "# Fixture project\n\nNo orchestration rules installed.\n"
-    with open(STUB_TEMPLATE) as handle:
-        stub = handle.read()
-    return stub.replace("~/.claude/skills/_shared", os.path.join(REPO, "domain", "skills", "_shared"))
+def skill_for_this_checkout():
+    """The `ai-team` skill as the installer ships it, pointing at this checkout's machine and cards."""
+    with open(SKILL_TEMPLATE) as handle:
+        return handle.read().replace("~/.claude/skills/_shared", os.path.join(REPO, "domain", "skills", "_shared"))
+
+
+def prompt_for(variant, prompt):
+    # `with`: the user turns the protocol on the way they do in a real session, by asking for the skill.
+    return prompt if variant == "without" else "/ai-team " + prompt
 
 
 def prepare(case_dir, variant, keep):
@@ -72,7 +76,12 @@ def prepare(case_dir, variant, keep):
     with open(os.path.join(project, ".claude", "settings.json"), "w") as handle:
         json.dump(settings_for(variant), handle, indent=2)
     with open(os.path.join(project, "CLAUDE.md"), "w") as handle:
-        handle.write(claude_md_for(variant))
+        handle.write("# Fixture project\n")
+    if variant == "with":
+        skill_dir = os.path.join(project, ".claude", "skills", "ai-team")
+        os.makedirs(skill_dir)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w") as handle:
+            handle.write(skill_for_this_checkout())
     git = ["git", "-c", "user.email=eval@ai-team", "-c", "user.name=eval"]
     sh(["git", "init", "-q"], project)
     sh(git + ["add", "-A"], project)
@@ -198,7 +207,7 @@ def run_case(name, variants, model, effort, max_turns, repeat, keep):
         for iteration in range(repeat):
             work, project, head = prepare(case_dir, variant, keep)
             seed(project, case.get("seed", []), head)
-            code, events, stderr = run_session(project, case["prompt"], model, effort, max_turns)
+            code, events, stderr = run_session(project, prompt_for(variant, case["prompt"]), model, effort, max_turns)
             print("\n== %s · %s · run %d/%d · claude exit %d · %d events" % (name, variant, iteration + 1, repeat, code, len(events)))
             if code != 0 and not events:
                 print("   claude did not start: %s" % stderr.strip()[-400:])

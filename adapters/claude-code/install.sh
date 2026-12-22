@@ -19,11 +19,14 @@
 #      in ~/.claude/settings.json via merge-hooks.py -- backup first, foreign
 #      hooks untouched, idempotent; `merge-hooks.py <settings> <hooks.json> --remove`
 #      undoes it
-#   5. Injects orchestrator stub into ~/.claude/CLAUDE.md
-#      between <!-- ai-team:orchestrator --> markers
+#   5. Installs the `ai-team` skill (the orchestrator's rules, loaded when the
+#      user asks for the protocol) and removes the block older versions
+#      injected into ~/.claude/CLAUDE.md between <!-- ai-team:orchestrator -->
+#      markers
 #
 # Re-run to update after pulling new changes from the repo.
-# User content outside the markers is never touched.
+# In ~/.claude/CLAUDE.md only that old block is removed; the rest of the file
+# stays byte for byte.
 
 set -euo pipefail
 
@@ -109,6 +112,9 @@ CURRENT_MANAGED_SET=()
 for dir in "$REPO_ROOT/domain/skills/"*/; do
   CURRENT_MANAGED_SET+=("skills/$(basename "$dir")")
 done
+for dir in "$REPO_ROOT/adapters/claude-code/templates/skills/"*/; do
+  CURRENT_MANAGED_SET+=("skills/$(basename "$dir")")
+done
 for agent_file in "$REPO_ROOT/adapters/claude-code/templates/agents/"*.md; do
   CURRENT_MANAGED_SET+=("agents/$(basename "$agent_file")")
 done
@@ -171,6 +177,22 @@ done < <(
   done
 )
 
+# --- 1b. Adapter skills ---
+
+# Skills that exist only for Claude Code: `ai-team` carries the orchestrator's
+# rules and loads when the user asks for the protocol, so a session that never
+# asks carries none of it. Its paths are written for the installed location, so
+# the rewrite above does not apply.
+for dir in "$REPO_ROOT/adapters/claude-code/templates/skills/"*/; do
+  name=$(basename "$dir")
+  dest="$CLAUDE_DIR/skills/$name"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp -R "$dir." "$dest/" || die "skill $name: failed to copy from $dir to $dest"
+  [[ -f "$dest/SKILL.md" ]] || die "skill $name: $dest/SKILL.md is missing after the copy"
+  info "  -> ~/.claude/skills/$name/ (adapter skill)"
+done
+
 # --- 2. Agents ---
 
 info "Installing agents..."
@@ -195,37 +217,20 @@ info "Registering hooks in ~/.claude/settings.json..."
 python3 "$SCRIPT_DIR/merge-hooks.py" "$CLAUDE_DIR/settings.json" "$SCRIPT_DIR/templates/hooks.json" \
   || die "hook registration failed -- settings.json left unchanged (see the message above)"
 
-# --- 3. Prepare orchestrator content ---
+# --- 3. Remove the orchestrator block older versions injected into CLAUDE.md ---
 
-info "Preparing orchestrator content..."
-
-ORCHESTRATOR_CONTENT=$(cat "$REPO_ROOT/adapters/claude-code/templates/CLAUDE.md")
-
-# --- 4. Resolve CLAUDE.md (handle symlinks) ---
+# The orchestrator's rules are the `ai-team` skill now. CLAUDE.md is the user's
+# file: only the block between the markers goes, with the one blank line that
+# separated it from what followed. A file without the block is not rewritten,
+# and a missing file is not created.
 
 CLAUDE_MD="$CLAUDE_DIR/CLAUDE.md"
 
-# If CLAUDE.md is a symlink, resolve to the real file so we write to the
-# actual target (not replace the symlink with a regular file).
+# A symlink is resolved so the real file is edited and the link survives.
 WRITE_TARGET="$CLAUDE_MD"
 if [[ -L "$CLAUDE_MD" ]]; then
   WRITE_TARGET="$(readlink -f "$CLAUDE_MD")"
   warn "CLAUDE.md is a symlink -> ${WRITE_TARGET}"
-fi
-
-# Create CLAUDE.md if it doesn't exist
-if [[ ! -f "$WRITE_TARGET" ]]; then
-  touch "$WRITE_TARGET"
-  info "Created ${WRITE_TARGET}"
-fi
-
-EXISTING=$(cat "$WRITE_TARGET")
-
-# --- 5. Clean up legacy @reference (if present) ---
-
-if grep -qF "$LEGACY_REFERENCE" <<< "$EXISTING"; then
-  warn "Removing legacy ${LEGACY_REFERENCE}..."
-  EXISTING=$(grep -vF "$LEGACY_REFERENCE" <<< "$EXISTING")
 fi
 
 # Also remove the old standalone orchestrator file if it exists
@@ -234,45 +239,37 @@ if [[ -f "$CLAUDE_DIR/ai-team-orchestrator.md" ]]; then
   warn "Removed legacy ~/.claude/ai-team-orchestrator.md"
 fi
 
-# --- 6. Inject between markers ---
+if [[ -f "$WRITE_TARGET" ]]; then
+  n_open=$(grep -cFx -- "$MARKER_OPEN" "$WRITE_TARGET" || true)
+  n_close=$(grep -cFx -- "$MARKER_CLOSE" "$WRITE_TARGET" || true)
+  has_legacy=0
+  if grep -qF -- "$LEGACY_REFERENCE" "$WRITE_TARGET"; then has_legacy=1; fi
 
-# Build the new section
-SECTION="${MARKER_OPEN}
-${ORCHESTRATOR_CONTENT}
-${MARKER_CLOSE}"
-
-if grep -qF "$MARKER_OPEN" <<< "$EXISTING"; then
-  # Markers exist — replace content between them
-  info "Updating existing orchestrator section..."
-
-  # Use awk to replace everything between markers (inclusive)
-  UPDATED=$(awk -v m_open="$MARKER_OPEN" -v m_close="$MARKER_CLOSE" -v section="$SECTION" '
-    BEGIN { printing=1 }
-    index($0, m_open) { printing=0; print section; next }
-    index($0, m_close) { printing=1; next }
-    printing
-  ' <<< "$EXISTING")
-else
-  # No markers — append section at the end
-  info "Injecting orchestrator section..."
-
-  if [[ -n "$EXISTING" ]]; then
-    UPDATED="${EXISTING}
-
-${SECTION}"
-  else
-    UPDATED="$SECTION"
+  if [[ "$n_open" != "$n_close" ]]; then
+    # An opening marker without its closing one: cutting from it would take
+    # everything below it. The file stays as it is and the user is told what to cut.
+    warn "CLAUDE.md has unbalanced ai-team markers ($n_open opening, $n_close closing) -- left as it is. Remove by hand everything from '${MARKER_OPEN}' to '${MARKER_CLOSE}'."
+  elif (( n_open > 0 || has_legacy )); then
+    # Temp file beside the target, created as a copy so it carries the target's
+    # mode, then moved over it: an interrupted run leaves the original whole.
+    TMPFILE=$(mktemp "${WRITE_TARGET}.XXXXXX")
+    cp -p "$WRITE_TARGET" "$TMPFILE"
+    awk -v m_open="$MARKER_OPEN" -v m_close="$MARKER_CLOSE" -v legacy="$LEGACY_REFERENCE" '
+      $0 == m_open  { skipping = 1; next }
+      $0 == m_close { skipping = 0; drop_blank = 1; next }
+      skipping      { next }
+      index($0, legacy) { next }
+      drop_blank && $0 ~ /^[[:space:]]*$/ { drop_blank = 0; next }
+      { drop_blank = 0; lines[++n] = $0 }
+      END {
+        while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+        for (i = 1; i <= n; i++) print lines[i]
+      }
+    ' "$WRITE_TARGET" > "$TMPFILE"
+    mv "$TMPFILE" "$WRITE_TARGET"
+    info "  -> removed the orchestrator block from ${WRITE_TARGET} (its rules are the ai-team skill now)"
   fi
 fi
-
-# --- 7. Write back ---
-
-# Write atomically: temp file + move
-TMPFILE=$(mktemp "${WRITE_TARGET}.XXXXXX")
-echo "$UPDATED" > "$TMPFILE"
-mv "$TMPFILE" "$WRITE_TARGET"
-
-info "  -> ${WRITE_TARGET}"
 
 # --- Done ---
 
@@ -283,7 +280,7 @@ echo "  Skills:       ~/.claude/skills/{organic-implementer,organic-reviewer,org
 echo "  Agents:       ~/.claude/agents/*.md"
 echo "  Shared:       ~/.claude/skills/_shared/ (machine.md, cards/, scripts/ai-team)"
 echo "  Hooks:        PreToolUse(Agent) + SessionStart in ~/.claude/settings.json (backup written beside it)"
-echo "  Orchestrator: stub in CLAUDE.md (between markers)"
+echo "  Orchestrator: ~/.claude/skills/ai-team/ -- the protocol is off until the user asks for it (/ai-team)"
 echo ""
 echo "  The machine: ~/.claude/skills/_shared/scripts/ai-team status"
 echo "  Uninstall hooks: python3 adapters/claude-code/merge-hooks.py ~/.claude/settings.json adapters/claude-code/templates/hooks.json --remove"

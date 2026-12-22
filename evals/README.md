@@ -2,10 +2,11 @@
 
 The machine (`_shared/scripts/ai-team`) and the hooks are tested without a model
 (`scripts/tests/`). This directory answers the remaining question: **does the orchestrator
-itself obey**, with a real, cheap model in front of the stub and the hooks?
+itself obey**, with a real, cheap model in front of its rules and the hooks?
 
 Each case is a prompt against a throwaway copy of `cases/<name>/fixture/`, run `without` the
-rule (no hooks, no stub in `CLAUDE.md`) and `with` it. The five `organic-*` agents are
+rule (no hooks, no skill) and `with` it (the hooks, the `ai-team` skill installed in the fixture,
+and the prompt sent as `/ai-team <prompt>`: the user turning the protocol on, as in a real session). The five `organic-*` agents are
 replaced by stubs (`stubs/agents.json`, passed via `--agents`) that write a marker file and
 answer `ok`, so only the orchestrator is measured. Graders read events, disk and hook
 denials -- never the model's prose. A grader that fails `without` and passes `with` is

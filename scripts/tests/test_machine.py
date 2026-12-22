@@ -1334,13 +1334,30 @@ class Hooks(ProjectCase):
         _, out, _ = self.ai("hook", "pre-tool-use", stdin=self._payload("organic-implementer", cwd=sub))
         self.assertEqual(out, "")
 
-    def test_session_start_prints_status(self):
-        _, out, _ = self.ai("hook", "session-start", stdin=json.dumps({"cwd": self.root, "hook_event_name": "SessionStart", "source": "startup"}))
-        self.assertIn("no task in progress", out)
+    def test_session_start_is_a_suggestion_until_a_task_is_open(self):
+        start = json.dumps({"cwd": self.root, "hook_event_name": "SessionStart", "source": "startup"})
+        # a ledger with no task: the protocol is off, and the session learns how the user turns it on
+        _, out, _ = self.ai("hook", "session-start", stdin=start)
+        self.assertIn("The protocol is off", out)
+        self.assertIn("/ai-team", out)
+        self.assertNotIn("Classify the request aloud", out)
+        self.assertNotIn("Allowed now", out)
+        # a task in progress: the live status, and the skill that carries the orchestrator's rules
         self.ai("new", "demo", "--kind", "bounded")
-        _, out, _ = self.ai("hook", "session-start", stdin=json.dumps({"cwd": self.root}))
+        _, out, _ = self.ai("hook", "session-start", stdin=start)
         self.assertIn("Task: ", out)
         self.assertIn("Allowed now", out)
+        self.assertIn("Load the `ai-team` skill", out)
+        self.assertNotIn("The protocol is off", out)
+
+    def test_session_start_names_a_paused_task_while_the_protocol_is_off(self):
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("pause", "--question", "which tariff applies?")
+        _, out, _ = self.ai("hook", "session-start", stdin=json.dumps({"cwd": self.root}))
+        self.assertIn("The protocol is off", out)
+        self.assertIn("Paused: ", out)
+        self.assertIn("which tariff applies?", out)
+        self.assertNotIn("Classify the request aloud", out)
 
     def test_retro_hook_uses_the_closed_task(self):
         self.ai("new", "demo", "--kind", "bounded")
@@ -2801,7 +2818,7 @@ class BoundedDefaultsToOrchestrator(ProjectCase):
         from ai_team.machine import CARDS_DIR
         texts = {
             "classify": os.path.join(CARDS_DIR, "classify.md"),
-            "CLAUDE.md": os.path.join(repo, "adapters", "claude-code", "templates", "CLAUDE.md"),
+            "CLAUDE.md": os.path.join(repo, "adapters", "claude-code", "templates", "skills", "ai-team", "SKILL.md"),
             "AGENTS.md": os.path.join(repo, "adapters", "opencode", "templates", "AGENTS.md"),
         }
         for name, path in texts.items():
@@ -2831,7 +2848,7 @@ class OrchestratorRouteTexts(unittest.TestCase):
 
     def three(self):
         return {"implement": self.one_line("domain", "skills", "_shared", "cards", "implement.md"),
-                "CLAUDE.md": self.one_line("adapters", "claude-code", "templates", "CLAUDE.md"),
+                "CLAUDE.md": self.one_line("adapters", "claude-code", "templates", "skills", "ai-team", "SKILL.md"),
                 "AGENTS.md": self.one_line("adapters", "opencode", "templates", "AGENTS.md")}
 
     def test_the_card_and_both_templates_say_that_what_the_orchestrator_reads_is_data(self):

@@ -6,7 +6,8 @@ orchestrator keeps only the decisions that need judgment.
 
 ## How It Works
 
-The orchestrator (your AI coding tool's main conversation) classifies each request aloud,
+The protocol is off until you ask for it (`/ai-team` in Claude Code); a session that never
+asks carries none of it. Once on, the orchestrator (your AI coding tool's main conversation) classifies each request aloud,
 writes the design **with** you when the change is large, and delegates each phase of a
 generated plan to a sub-agent; on a bounded change it implements the phase itself, under a
 ticket the machine records, and the user's "delega" moves a task to the sub-agent. What must always happen is not asked of the model — it is
@@ -23,7 +24,7 @@ each phase: implementer (attempt 1..6) → tier from the diff → reviewer [+ se
 | Piece | What it owns |
 |---|---|
 | `ai-team` machine (`domain/skills/_shared/scripts/ai-team`, Python stdlib) | one JSON per task under `.ai-team/tasks/`; tickets for every launch; attempts per phase; plan generation; receipt validation; the commit gate; the balance |
-| two hooks (Claude Code) | `PreToolUse` on `Agent`: an `organic-*` launch without a ticket is denied with the exact command to run; `SessionStart`: `ai-team status` lands in the session's context |
+| two hooks (Claude Code) | `PreToolUse` on `Agent`: an `organic-*` launch without a ticket is denied with the exact command to run; `SessionStart`: with a task in progress, `ai-team status` lands in the session's context and names the `ai-team` skill; with a ledger and no task, one line says the protocol is off and how to turn it on |
 | nine cards (`domain/skills/_shared/cards/`) | the orchestrator's judgment, one short card per moment: classify · design · plan · delegate · implement · ingest · review · commit · close |
 | five skills (`domain/skills/organic-*/`) | scout (bootstrap · map · scope), implementer, reviewer, security (threat-model · code-audit), retro |
 
@@ -68,7 +69,7 @@ ai-team/
 │   │   └── skill-style-guide.md
 │   ├── organic-scout/ · organic-implementer/ · organic-reviewer/ · organic-security/ · organic-retro/
 ├── adapters/
-│   ├── claude-code/                  # install.sh, merge-hooks.py, templates/{CLAUDE.md,hooks.json,agents/}
+│   ├── claude-code/                  # install.sh, merge-hooks.py, templates/{skills/ai-team/,hooks.json,agents/}
 │   └── opencode/                     # install.sh, templates/{AGENTS.md,opencode.json} — machine yes, hooks no
 ├── evals/                            # layer-3 evals: the orchestrator against fixture projects with stub agents
 ├── scripts/
@@ -87,8 +88,10 @@ ai-team/
 ```
 
 Copies skills to `~/.claude/skills/`, agents to `~/.claude/agents/`, registers the two hooks in
-`~/.claude/settings.json` (backup first, foreign hooks untouched, idempotent) and injects a
-short stub into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers.
+`~/.claude/settings.json` (backup first, foreign hooks untouched, idempotent) and installs the
+orchestrator's rules as the `ai-team` skill, loaded when you ask for the protocol. The block an
+older install injected into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers
+is removed, and the rest of that file stays as it was.
 
 ### OpenCode
 

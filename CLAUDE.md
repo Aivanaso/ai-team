@@ -42,6 +42,7 @@ the gate on purpose once it is green and watch the test go red again.
 |---|---|
 | `domain/skills/_shared/machine.md` | the machine's verbs, ticket conditions, task JSON, calibration and tree fingerprint |
 | `domain/skills/_shared/cards/` | the orchestrator's cards, one per moment |
+| `adapters/claude-code/templates/skills/ai-team/` | the orchestrator's rules as a skill: the protocol is off until the user asks for it |
 | `domain/skills/_shared/scripts/ai_team/` | the machine (Python, stdlib only) |
 | `scripts/tests/` | its unittest suites |
 | `retros/` | retros, design notes and the watchlist; local notes, gitignored, the source of every change in this repo |
