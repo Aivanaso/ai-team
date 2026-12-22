@@ -93,6 +93,13 @@ class Store:
         except ValueError:
             return False
 
+    def design_form(self, path):
+        """The stored form of a design path: repo-relative when the file resolves inside the root, the absolute
+        real path when it resolves outside, which names one file from every checkout and worktree. A relative
+        path is read from the root; a design verb refuses one that climbs above it before asking."""
+        rel = self.rel(path)
+        return rel if self.contained(rel) else os.path.realpath(self.abs(rel))
+
     def task_path(self, task_id):
         return os.path.join(self.tasks_dir, task_id + ".json")
 

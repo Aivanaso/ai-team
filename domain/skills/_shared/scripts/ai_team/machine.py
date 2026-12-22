@@ -1442,6 +1442,8 @@ class Machine:
         design_text = "none" if not design["path"] else (design["status"] or "unreadable")
         if design["security"]:
             design_text += ", security %s" % design["security"]
+        if design["path"] and os.path.isabs(design["path"]):  # outside the project
+            design_text += ", file %s" % printable_line(design["path"])
         plan_text = "%d phases" % len(task["phases"]) if task["phases"] else "none"
         if task["kind"] == "bounded":
             scope_text = "n/a (bounded)"

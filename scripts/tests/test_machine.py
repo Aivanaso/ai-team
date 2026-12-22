@@ -3,12 +3,14 @@ settlement rules, the commit gate, attempts, rulings, deferrals and the engram f
 
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 
 from helpers import (
     DESIGN_ES, SCOPE_REPORT, STRICT_PREFIX_MIRROR, STRICT_UNIT_MIRROR, STRICT_WITHOUT_MIRROR, ProjectCase,
-    finding, fragment, full_receipt, receipt_block, scope_report_listing,
+    finding, fragment, full_receipt, receipt_block, run, scope_report_listing,
 )
 
 
@@ -345,6 +347,364 @@ class TestMirrors(ProjectCase):
         self.assertEqual(self.read(self.task()["plan"]), before)
 
 
+class OutsideDesign(ProjectCase):
+    """A design file outside the project root: the three entry verbs accept it under one rule, store its
+    absolute real path, and refuse what they cannot trust."""
+
+    def setUp(self):
+        super().setUp()
+        self.elsewhere = os.path.realpath(tempfile.mkdtemp(prefix="ai-team-outside-"))
+        self.addCleanup(shutil.rmtree, self.elsewhere, True)
+
+    def _outside(self, name="design.md", security="not-needed", status="draft", text=None):
+        path = os.path.join(self.elsewhere, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if text is None:
+            text = DESIGN_ES.format(security=security, security_body="No aplica.").replace("status: draft", "status: " + status)
+        with open(path, "wb") as handle:
+            handle.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+        return path
+
+    def _bytes(self, path):
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def _task_bytes(self):
+        return self._bytes(os.path.join(self.root, ".ai-team", "tasks", self.task()["task"] + ".json"))
+
+    def _no_task_was_created(self):
+        tasks = os.path.join(self.root, ".ai-team", "tasks")
+        self.assertEqual(os.listdir(tasks) if os.path.isdir(tasks) else [], [])
+
+    def _large(self):
+        self.ai("new", "2026-09-05-demo", "--kind", "large")
+
+    def _assert_one_line_naming(self, err, text):
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertIn(text, err)
+
+    def test_attach_accepts_an_outside_design_and_stores_its_real_path(self):
+        self._large()
+        design = self._outside()
+        _, out, _ = self.ai("design", "attach", design)
+        self.assertEqual(self.task()["design"], design)
+        self.assertIn(design, out)
+        self.ai("design", "attach", design)  # the same path again is a no-op
+
+    def test_new_accepts_an_outside_design_and_names_it(self):
+        design = self._outside()
+        _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        self.assertEqual(self.task()["design"], design)
+        self.assertIn(design, out)
+        self.assertNotIn(".ai-team/designs/", out)  # no second design is asked for inside the project
+        self.assertNotIn("came with the file", out)
+
+    def test_approve_accepts_an_outside_design_records_it_and_flips_it_in_place(self):
+        self._large()
+        design = self._outside()
+        _, out, _ = self.ai("design", "approve", design)
+        self.assertEqual(self.task()["design"], design)
+        self.assertIn(design, out)
+        self.assertIn(b'status: "approved"', self._bytes(design))
+
+    def _beside_the_project(self):
+        """A complete draft next to the project directory: what `../<name>` names when read from the root."""
+        root = os.path.realpath(self.root)
+        name = os.path.basename(root) + "-x.md"
+        path = os.path.join(os.path.dirname(root), name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        self.addCleanup(os.unlink, path)
+        return name, path
+
+    def test_a_relative_path_that_climbs_above_the_root_is_refused_naming_the_absolute_form(self):
+        name, beside = self._beside_the_project()
+        draft = self._bytes(beside)
+        for typed in ("../" + name, "src/../../" + name, "../%s/design.md" % os.path.basename(os.path.realpath(self.root))):
+            _, _, err = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", typed, expect=2)
+            self._assert_one_line_naming(err, "climbs above the project root")
+            self._no_task_was_created()
+        self._large()
+        before = self._task_bytes()
+        for verb in ("attach", "approve"):
+            _, _, err = self.ai("design", verb, "../" + name, expect=2)
+            self._assert_one_line_naming(err, beside)
+            code, _, err = run("design", verb, "../" + name, cwd=os.path.join(self.root, "src"), env=self.env)
+            self.assertEqual(code, 2, err)
+            self._assert_one_line_naming(err, os.path.join(os.path.realpath(self.root), name))  # as this directory reads it
+            self.assertIn(beside, err)  # and as the root reads it
+        self.assertEqual(self._task_bytes(), before)
+        self.assertEqual(self._bytes(beside), draft)
+
+    def test_a_relative_path_that_stays_inside_and_a_linked_directory_are_accepted(self):
+        design = self._outside()
+        os.symlink(self.elsewhere, os.path.join(self.root, "shared"))
+        self._large()
+        self.ai("design", "attach", "src/../shared/design.md")
+        self.assertEqual(self.task()["design"], design)
+
+    def test_approve_of_an_outside_design_needs_a_large_task_to_record_it(self):
+        design = self._outside()
+        draft = self._bytes(design)
+        _, _, err = self.ai("design", "approve", design, expect=1)
+        self._assert_one_line_naming(err, "--kind large --design %s" % design)
+        self.assertEqual(self._bytes(design), draft)
+        self._no_task_was_created()
+        self.ai("new", "demo", "--kind", "bounded")
+        before = self._task_bytes()
+        _, _, err = self.ai("design", "approve", design, expect=1)
+        self._assert_one_line_naming(err, "--kind large --design %s" % design)
+        self.assertEqual(self._bytes(design), draft)
+        self.assertEqual(self._task_bytes(), before)
+
+    def test_status_from_a_subdirectory_shows_the_outside_path(self):
+        self._large()
+        design = self._outside()
+        self.ai("design", "attach", design)
+        self.assertTrue(os.path.isabs(self.task()["design"]))
+        self.assertEqual(self.task()["design"], os.path.realpath(design))
+        code, out, err = run("status", cwd=os.path.join(self.root, "src"), env=self.env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Design: draft, security not-needed, file %s · Plan: none · Scope: missing" % design, out.splitlines())
+        os.unlink(design)
+        _, out, _ = self.ai("status")
+        self.assertIn("Design: unreadable, file %s · Plan: none · Scope: missing" % design, out.splitlines())
+
+    def test_status_of_a_design_inside_the_project_prints_no_path(self):
+        self._large()
+        design = self.write(".ai-team/designs/2026-09-05-demo.md", DESIGN_ES.format(security="pending", security_body="- x"))
+        self.ai("design", "attach", design)
+        _, out, _ = self.ai("status")
+        self.assertIn("Design: draft, security pending · Plan: none · Scope: missing", out.splitlines())
+
+    def test_attach_refuses_a_missing_file_a_directory_and_what_is_not_a_design(self):
+        self._large()
+        before = self._task_bytes()
+        notes = self._outside("notes.md", text="just some notes, no frontmatter\n")
+        for path in (os.path.join(self.elsewhere, "missing.md"), self.elsewhere, notes):
+            _, _, err = self.ai("design", "attach", path, expect=2)
+            self._assert_one_line_naming(err, path)
+            self.assertEqual(self._task_bytes(), before)
+
+    def test_new_and_approve_refuse_a_missing_file_and_what_is_not_a_design(self):
+        missing = os.path.join(self.elsewhere, "missing.md")
+        notes = self._outside("notes.md", text="just some notes, no frontmatter\n")
+        for path in (missing, self.elsewhere, notes):
+            _, _, err = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", path, expect=2)
+            self._assert_one_line_naming(err, path)
+            self._no_task_was_created()
+        self._large()
+        before = self._task_bytes()
+        for path in (missing, notes):
+            _, _, err = self.ai("design", "approve", path, expect=2)
+            self._assert_one_line_naming(err, path)
+            self.assertEqual(self._task_bytes(), before)
+
+    def test_a_note_without_security_is_not_an_outside_design(self):
+        note = self._outside("note.md", text="---\nstatus: draft\n---\n## Objective\n\nA note.\n")
+        _, _, err = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", note, expect=2)
+        self._assert_one_line_naming(err, "security:")
+        self._no_task_was_created()
+        self._large()
+        before = self._task_bytes()
+        for verb in ("attach", "approve"):
+            _, _, err = self.ai("design", verb, note, expect=2)
+            self._assert_one_line_naming(err, note)
+            self.assertIn("security:", err)
+        other = self._outside("other.md", security="later")
+        self.ai("design", "attach", other, expect=2)
+        self.assertEqual(self._task_bytes(), before)
+
+    def test_a_path_that_is_not_one_printable_line_is_refused_in_one_line(self):
+        for index, directory in enumerate(("two\nlines", "two  spaces")):
+            design = self._outside(os.path.join(directory, "design.md"))
+            _, _, err = self.ai("new", "2026-09-05-demo-%d" % index, "--kind", "large", "--design", design, expect=2)
+            self._assert_one_line_naming(err, "two")
+            self._no_task_was_created()
+        self._large()
+        before = self._task_bytes()
+        design = os.path.join(self.elsewhere, "two\nlines", "design.md")
+        for verb in ("attach", "approve"):
+            _, _, err = self.ai("design", verb, design, expect=2)
+            self._assert_one_line_naming(err, "two lines")
+        self.assertEqual(self._task_bytes(), before)
+        self.assertIn(b"status: draft", self._bytes(design))
+
+    def test_a_link_inside_the_project_is_recorded_as_its_outside_target(self):
+        design = self._outside()
+        link = os.path.join(self.root, "design-link.md")
+        os.symlink(design, link)
+        _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", "design-link.md")
+        self.assertEqual(self.task()["design"], design)
+        self.assertIn(design, out)
+        _, out, _ = self.ai("design", "attach", link)
+        self.assertIn(design, out)
+        _, out, _ = self.ai("design", "approve", "design-link.md")
+        self.assertIn(design, out)
+        self.assertNotIn("design-link.md", out)
+        self.assertTrue(os.path.islink(link))
+        self.assertIn(b'status: "approved"', self._bytes(design))
+
+    def test_approve_refuses_a_second_design_and_leaves_it_untouched(self):
+        self._large()
+        recorded = self._outside()
+        self.ai("design", "attach", recorded)
+        inside = self.write(".ai-team/designs/other.md", DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        for other in (self._outside("other.md"), os.path.join(self.root, inside)):
+            before, task_before, recorded_before = self._bytes(other), self._task_bytes(), self._bytes(recorded)
+            _, _, err = self.ai("design", "approve", other, expect=1)
+            self.assertIn(recorded, err)
+            self.assertIn("other.md", err)
+            self.assertEqual(self._bytes(other), before)
+            self.assertEqual(self._bytes(recorded), recorded_before)
+            self.assertEqual(self._task_bytes(), task_before)
+
+    def test_approve_of_the_target_of_a_recorded_link_approves_that_file_and_keeps_the_link(self):
+        self._large()
+        real = self.write(".ai-team/designs/x.md", DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        link = os.path.join(self.root, "link.md")
+        os.symlink(os.path.join(self.root, real), link)
+        self.ai("design", "attach", "link.md")
+        self.assertEqual(self.task()["design"], "link.md")  # attach records an inside path as typed
+        _, out, _ = self.ai("design", "approve", real)
+        self.assertIn(real, out)
+        self.assertTrue(os.path.islink(link))
+        self.assertIn('status: "approved"', self.read(real))
+        self.assertEqual(self.task()["design"], real)
+
+    def test_approve_through_a_link_with_no_recorded_design_records_the_real_file(self):
+        self._large()
+        real = self.write(".ai-team/designs/x.md", DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        link = os.path.join(self.root, "link.md")
+        os.symlink(os.path.join(self.root, real), link)
+        self.ai("design", "approve", "link.md")
+        self.assertTrue(os.path.islink(link))
+        self.assertIn('status: "approved"', self.read(real))
+        self.assertEqual(self.task()["design"], real)
+
+    def test_approve_of_a_recorded_path_that_became_a_link_outside_writes_the_outside_file(self):
+        for index, by_target in enumerate((False, True)):
+            recorded = ".ai-team/designs/later-%d.md" % index
+            self.ai("new", "2026-09-05-demo-%d" % index, "--kind", "large", "--design", recorded)
+            design = self._outside("later-%d.md" % index)
+            link = os.path.join(self.root, recorded)
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            os.symlink(design, link)
+            _, out, _ = self.ai("design", "approve", design if by_target else recorded)
+            self.assertIn(design, out)
+            self.assertTrue(os.path.islink(link))
+            self.assertIn(b'status: "approved"', self._bytes(design))
+            self.assertEqual(self.task()["design"], design)
+            self.ai("pause")
+
+    def test_attaching_the_recorded_file_again_under_any_spelling_is_a_no_op(self):
+        for index, approve_by_link in enumerate((False, True)):
+            self.ai("new", "2026-09-05-demo-%d" % index, "--kind", "large")
+            real = self.write(".ai-team/designs/x-%d.md" % index, DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+            name = "link-%d.md" % index
+            link = os.path.join(self.root, name)
+            os.symlink(os.path.join(self.root, real), link)
+            self.ai("design", "attach", name)
+            self.ai("design", "approve", name if approve_by_link else real)
+            before = self._task_bytes()
+            for spelling in (name, real, link):
+                _, out, _ = self.ai("design", "attach", spelling)
+                self.assertIn(real, out)
+            self.assertEqual(self._task_bytes(), before)
+            self.assertEqual(self.task()["design"], real)
+            self.assertTrue(os.path.islink(link))
+            other = self.write(".ai-team/designs/other-%d.md" % index, self.read(real))
+            _, _, err = self.ai("design", "attach", other, expect=1)
+            self.assertIn(real, err)
+            self.assertEqual(self._task_bytes(), before)
+            self.ai("pause")
+
+    def test_attach_of_the_recorded_file_under_another_spelling_keeps_the_record(self):
+        self._large()
+        real = self.write(".ai-team/designs/x.md", DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        os.symlink(os.path.join(self.root, real), os.path.join(self.root, "link.md"))
+        self.ai("design", "attach", "link.md")
+        before = self._task_bytes()
+        _, out, _ = self.ai("design", "attach", real)
+        self.assertIn("design link.md attached", out)
+        self.assertEqual(self._task_bytes(), before)
+
+    def test_the_command_the_outside_approval_refusal_suggests_passes_the_path_as_one_argument(self):
+        design = self._outside(os.path.join("it's two words $(touch INJECTED)", "design.md"))
+        _, _, err = self.ai("design", "approve", design, expect=1)
+        command = err.strip()[err.index("`ai-team new ") + 1:-1]
+        pasted = command.replace("ai-team", "printf '%s\\n'", 1).replace("<slug>", "demo")
+        done = subprocess.run(["sh", "-c", pasted], cwd=self.elsewhere, capture_output=True, text=True, check=False)
+        self.assertEqual(done.stdout.splitlines(), ["new", "demo", "--kind", "large", "--design", design], done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.elsewhere, "INJECTED")))
+
+    def test_approve_through_a_link_to_the_recorded_design_writes_the_recorded_file(self):
+        self._large()
+        recorded = self.write(".ai-team/designs/2026-09-05-demo.md", DESIGN_ES.format(security="not-needed", security_body="No aplica."))
+        self.ai("design", "attach", recorded)
+        link = os.path.join(self.root, "design-link.md")
+        os.symlink(os.path.join(self.root, recorded), link)
+        self.ai("design", "approve", "design-link.md")
+        self.assertTrue(os.path.islink(link))
+        self.assertIn('status: "approved"', self.read(recorded))
+        self.assertEqual(self.task()["design"], recorded)
+
+    def test_a_design_that_cannot_be_decoded_is_refused_by_the_three_entry_verbs(self):
+        design = self._outside(text=b"---\nstatus: draft\nsecurity: pending\n---\n\xff\xfe\n")
+        _, _, err = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design, expect=2)
+        self._assert_one_line_naming(err, design)
+        self._no_task_was_created()
+        self._large()
+        before = self._task_bytes()
+        for verb in ("attach", "approve"):
+            _, _, err = self.ai("design", verb, design, expect=2)
+            self._assert_one_line_naming(err, design)
+        self.assertEqual(self._task_bytes(), before)
+
+    def test_a_phase_number_too_long_to_read_is_refused_in_one_line(self):
+        text = DESIGN_ES.format(security="pending", security_body="- x").replace("### Fase 1", "### Fase " + "9" * 5000)
+        design = self._outside(text=text)
+        self._large()
+        before = self._task_bytes()
+        for verb in ("attach", "approve"):
+            _, _, err = self.ai("design", verb, design, expect=2)
+            self._assert_one_line_naming(err, design)
+        self.assertEqual(self._task_bytes(), before)
+
+    def _assert_approval_named(self, out):
+        self.assertIn("approval came with the file", out)
+        self.assertIn('python3 -c "import src.flags"', out)
+        self.assertIn('python3 -c "import src.app"', out)
+
+    def _approved_with_a_disguised_check(self):
+        """A no-break space, a vertical tab and a braille blank: none of them is a blank to the shell, so the `#`
+        starts no comment, and each one must show as something other than a space."""
+        text = DESIGN_ES.format(security="not-needed", security_body="No aplica.").replace("status: draft", "status: approved")
+        text += "Check: `true\u00a0#; echo 'two  spaces'\x0b\u2800`\n"
+        return self._outside("disguised.md", text=text)
+
+    def _assert_disguise_visible(self, out):
+        self.assertIn("    phase 2: true\\xa0#; echo 'two  spaces'\\x0b\\u2800", out.split("\n"))
+
+    def test_attach_of_an_approved_outside_design_says_so_and_lists_its_checks(self):
+        self._large()
+        _, out, _ = self.ai("design", "attach", self._outside(status="approved"))
+        self._assert_approval_named(out)
+
+    def test_new_with_an_approved_outside_design_says_so_and_lists_its_checks(self):
+        _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", self._outside(status="approved"))
+        self._assert_approval_named(out)
+
+    def test_attach_shows_each_check_as_the_text_that_will_run(self):
+        self._large()
+        _, out, _ = self.ai("design", "attach", self._approved_with_a_disguised_check())
+        self._assert_disguise_visible(out)
+
+    def test_new_shows_each_check_as_the_text_that_will_run(self):
+        _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", self._approved_with_a_disguised_check())
+        self._assert_disguise_visible(out)
+
+
 class LargeFlow(ProjectCase):
     def _design(self, security="pending", body="- Rechazar valores fuera de la lista blanca."):
         return self.write(".ai-team/designs/2026-09-05-demo.md", DESIGN_ES.format(security=security, security_body=body))
@@ -383,11 +743,6 @@ class LargeFlow(ProjectCase):
     def test_attach_refuses_what_is_not_a_draft_design(self):
         self.ai("new", "2026-09-05-demo", "--kind", "large")
         self.ai("design", "attach", ".ai-team/designs/missing.md", expect=2)
-        with tempfile.TemporaryDirectory() as elsewhere:
-            outside = os.path.join(elsewhere, "design.md")
-            with open(outside, "w", encoding="utf-8") as handle:
-                handle.write(DESIGN_ES.format(security="pending", security_body="- x"))
-            self.ai("design", "attach", outside, expect=2)
         notes = self.write(".ai-team/designs/notes.md", "just some notes, no frontmatter\n")
         _, _, err = self.ai("design", "attach", notes, expect=2)
         self.assertIn("status", err)

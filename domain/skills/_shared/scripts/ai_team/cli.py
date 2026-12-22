@@ -8,6 +8,7 @@ Exit codes: 0 done · 1 refused (a condition is not met; the message names what 
 import argparse
 import json
 import os
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,7 +20,8 @@ from ai_team.machine import LENS_KINDS, Machine, ROUTES, TICKET_KINDS, printable
 from ai_team.config import load_config  # noqa: E402
 from ai_team.calibration import DEFAULT_TIMEOUT_S, calibrate_by_running  # noqa: E402
 from ai_team.plan import (  # noqa: E402
-    amend, amend_decisions, build_inline_plan, build_plan, load_plan, load_scope_report, nfc_notes, render_phase, render_plan, write_text,
+    amend, amend_decisions, build_inline_plan, build_plan, load_plan, load_scope_report, nfc_notes, printable_line, render_phase, render_plan,
+    write_text,
 )
 from ai_team.receipt import validate_report  # noqa: E402
 from ai_team.store import AI_TEAM_DIR, MachineError, Store, find_root  # noqa: E402
@@ -77,6 +79,61 @@ def _sync_phases(task, plan):
     task["phases"] = phases
 
 
+# --- design paths ------------------------------------------------------------------
+def _design_form(store, typed):
+    """The stored form an entry verb validates, records and prints. An outside path is stored only when it is one
+    unchanged printable line: it goes as it is into the plan header, the phase file and `status`. A relative path that
+    climbs above the root is refused, so the directory a command runs from never decides which outside file it is."""
+    if not os.path.isabs(typed) and os.path.normpath(typed).split(os.sep)[0] == os.pardir:
+        here, from_root = (os.path.normpath(os.path.join(base, typed)) for base in (os.getcwd(), store.root))
+        named = printable_line(here) if here == from_root else "%s (read from this directory) or %s (read from the project root)" % (
+            printable_line(here), printable_line(from_root))
+        raise MachineError("design %s is a relative path that climbs above the project root -- pass the file's absolute path: %s"
+                           % (printable_line(typed), named), 2)
+    stored = store.design_form(typed)
+    if os.path.isabs(stored) and printable_line(stored) != stored:
+        raise MachineError("design %s resolves outside the project to a path that is not one printable line (it holds a newline, tab, "
+                           "control character or run of spaces) -- rename it, then pass the new path" % printable_line(typed), 2)
+    return stored
+
+
+def _entry_design(store, stored, typed):
+    """The design that `stored` names, when it may be recorded: a regular file with `status: draft` or `approved`,
+    and outside the project `security:` too, so that a note which only holds a status is not taken for a design."""
+    shown = printable_line(typed)
+    if not os.path.isfile(store.abs(stored)):
+        raise MachineError("design %s must be an existing regular file" % shown, 2)
+    design = load_design(store.abs(stored))
+    if design["status"] not in ("draft", "approved"):
+        raise MachineError("%s does not parse as a design: its frontmatter needs `status: draft` (see cards/design.md section 2)" % shown, 2)
+    if os.path.isabs(stored) and design["security"] not in ("pending", "not-needed", "done"):
+        raise MachineError("%s does not parse as a design: outside the project its frontmatter also needs `security: pending`, "
+                           "`not-needed` or `done` (see cards/design.md section 2)" % shown, 2)
+    return design
+
+
+def _real_file(store, stored):
+    """The stored form of the file a stored path leads to, links followed: two spellings of one file give one answer."""
+    return store.design_form(store.abs(stored))
+
+
+def _shown_command(command):
+    """A `Check:` command as the text the shell will get: printable ASCII as it is, every other character as its
+    escape, nothing collapsed or dropped. A no-break space or a blank glyph shown as a space would pass for a blank
+    the shell does not see."""
+    return "".join(char if " " <= char <= "~" else char.encode("unicode_escape").decode("ascii") for char in command)
+
+
+def _print_carried_approval(design):
+    """An outside design recorded already approved: its checks are commands `plan generate` runs, so print them."""
+    if design["status"] != "approved":
+        return
+    print("  ! the approval came with the file, not from `ai-team design approve` here; `ai-team plan generate` runs its Check: commands:")
+    for phase in design["phases"]:
+        for check in phase["checks"]:
+            print("    phase %d: %s" % (phase["n"], _shown_command(check)))
+
+
 # --- verbs -------------------------------------------------------------------------
 def cmd_status(args):
     store = Store(_root(args))
@@ -96,14 +153,22 @@ def cmd_status(args):
 
 def cmd_new(args):
     store = Store(_root(args))
-    design = None
+    design = outside = None
     if args.design:
-        design = store.rel(args.design)
-        if not store.contained(design):
-            raise MachineError("--design %s must live inside the project" % args.design, 2)
+        design = _design_form(store, args.design)
+        if os.path.isabs(design):  # an inside path is recorded even before its file exists
+            outside = _entry_design(store, design, args.design)
     task = store.new_task(args.slug, args.kind, design)
     print("created task %s (%s) at %s" % (task["task"], task["kind"], store.rel(store.task_path(task["task"]))))
-    if args.kind == "large":
+    if outside:
+        print("design %s recorded (status %s, security %s)" % (design, outside["status"], outside["security"]))
+        _print_carried_approval(outside)
+    if args.kind == "large" and outside:
+        if outside["status"] == "draft":
+            print("next: scout-map pass → brainstorm → complete %s → `ai-team design approve <path>`" % design)
+        else:
+            print("next: `ai-team status` lists what the approved design allows")
+    elif args.kind == "large":
         attach = "" if design else " → `ai-team design attach <path>` (records the draft; the threat-model needs it)"
         print("next: scout-map pass → brainstorm → write .ai-team/designs/%s.md%s → `ai-team design approve <path>`" % (task["task"], attach))
     else:
@@ -116,17 +181,17 @@ def cmd_design_attach(args):
     task = _task(store)
     if task["kind"] != "large":
         raise MachineError("task %s is %s -- only a large task has a design" % (task["task"], task["kind"]))
-    rel = store.rel(args.path)
-    if not store.contained(rel) or not os.path.isfile(store.abs(rel)):
-        raise MachineError("design %s must be an existing file inside the project" % args.path, 2)
-    design = load_design(store.abs(rel))
-    if design["status"] not in ("draft", "approved"):
-        raise MachineError("%s does not parse as a design: its frontmatter needs `status: draft` (see cards/design.md section 2)" % rel, 2)
-    if task.get("design") and task["design"] != rel:
-        raise MachineError("task already has design %s -- edit that file, or fix the path by hand in the task JSON" % task["design"])
-    task["design"] = rel
-    store.save(task)
-    print("design %s attached to %s (status %s, security %s)" % (rel, task["task"], design["status"], design["security"]))
+    stored = _design_form(store, args.path)
+    design = _entry_design(store, stored, args.path)
+    recorded = task.get("design")
+    if recorded and _real_file(store, recorded) != _real_file(store, stored):
+        raise MachineError("task already has design %s -- edit that file, or fix the path by hand in the task JSON" % recorded)
+    if not recorded:
+        task["design"] = stored
+        store.save(task)
+    print("design %s attached to %s (status %s, security %s)" % (task["design"], task["task"], design["status"], design["security"]))
+    if os.path.isabs(stored):
+        _print_carried_approval(design)
     return 0
 
 
@@ -169,17 +234,27 @@ def cmd_design_amend(args):
 
 def cmd_design_approve(args):
     store = Store(_root(args))
-    rel = store.rel(args.path)
-    if not store.contained(rel) or not os.path.isfile(store.abs(rel)):
-        raise MachineError("design %s must be an existing file inside the project" % args.path, 2)
-    design = approve_design(store.abs(rel))
+    stored = _design_form(store, args.path)
+    if os.path.isabs(stored):
+        _entry_design(store, stored, args.path)
+    elif not os.path.isfile(store.abs(stored)):
+        raise MachineError("design %s must be an existing regular file" % printable_line(args.path), 2)
+    real = _real_file(store, stored)  # the approval goes into the file itself, never over a link
     task = store.current()
-    if task is not None and not task.get("design"):
-        task["design"] = rel
+    if task is not None and task.get("design") and _real_file(store, task["design"]) != real:
+        raise MachineError("task %s already has design %s, and %s is a different file -- approve the recorded one, or fix the path "
+                           "by hand in the task JSON" % (task["task"], printable_line(task["design"]), printable_line(real)))
+    if os.path.isabs(real) and (task is None or task["kind"] != "large"):
+        first = "" if task is None else "close or `ai-team pause` the task in progress, then "
+        raise MachineError("design %s is outside the project and no large task is in progress to record its approval -- "
+                           "%s`ai-team new <slug> --kind large --design %s`" % (real, first, shlex.quote(real)))
+    design = approve_design(store.abs(real))
+    if task is not None and task.get("design") != real:
+        task["design"] = real
         store.save(task)
-    print("design %s approved (%d decisions, %d phases)" % (rel, len(design["decisions"]), len(design["phases"])))
+    print("design %s approved (%d decisions, %d phases)" % (real, len(design["decisions"]), len(design["phases"])))
     engram.mirror(
-        "ai-team design approved: %s" % (design["title"] or rel),
+        "ai-team design approved: %s" % (design["title"] or real),
         "Decisions:\n- " + "\n- ".join(design["decisions"]) + "\nPhases: " + "; ".join(p["title"] for p in design["phases"]),
         "decision", store.root,
     )

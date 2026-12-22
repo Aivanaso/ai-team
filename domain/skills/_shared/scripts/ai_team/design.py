@@ -207,7 +207,7 @@ def load_design(path):
     """Parse a design file into a plain dict. Raises MachineError when unreadable."""
     try:
         text = read_text(path)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise MachineError("design file %s cannot be read: %s" % (path, exc), 2)
     fields, body = parse_frontmatter(text)
     sections = _split_sections(body)
@@ -216,6 +216,10 @@ def load_design(path):
     security_items = bullets(security_lines)
     if NOT_APPLICABLE.match(_prose(security_lines)):
         security_items = []
+    try:
+        phases = _parse_phases(sections.get("phases", []))
+    except ValueError:  # int() refuses a number past the interpreter's digit limit
+        raise MachineError("design file %s cannot be read: a phase header carries a number too long to convert" % path, 2)
     return {
         "path": path,
         "title": fields.get("title"),
@@ -230,7 +234,7 @@ def load_design(path):
         "out_of_scope": bullets(sections.get("out_of_scope", [])),
         "surfaces": _surface_paths(bullets(design_sub.get("surfaces", []))),
         "external_conditions": bullets(design_sub.get("external_conditions", [])),
-        "phases": _parse_phases(sections.get("phases", [])),
+        "phases": phases,
     }
 
 

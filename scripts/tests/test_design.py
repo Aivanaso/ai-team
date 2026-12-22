@@ -95,6 +95,24 @@ class Parser(unittest.TestCase):
         self.assertIn("Decisions has no bullet", joined)
         self.assertIn("phase 2 has no Check", joined)
 
+    def test_a_file_that_cannot_be_decoded_is_a_machine_error_naming_it(self):
+        path = os.path.join(self.tmp, "design.md")
+        with open(path, "wb") as handle:
+            handle.write(b"---\nstatus: draft\n---\n\xff\n")
+        with self.assertRaises(MachineError) as caught:
+            load_design(path)
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn(path, str(caught.exception))
+        self.assertNotIn("\n", str(caught.exception))
+
+    def test_a_phase_number_too_long_to_read_is_a_machine_error_naming_the_file(self):
+        path = self._write(DESIGN_EN.replace("### Phase 1", "### Phase " + "9" * 5000))
+        with self.assertRaises(MachineError) as caught:
+            load_design(path)
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn(path, str(caught.exception))
+        self.assertNotIn("\n", str(caught.exception))
+
     def test_approve_refuses_pending_security_then_flips(self):
         path = self._write(DESIGN_ES.format(security="pending", security_body=""))
         with self.assertRaises(MachineError):
