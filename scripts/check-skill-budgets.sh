@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# check-skill-budgets.sh -- Check that each skill's SKILL.md stays within the 250-line budget
-# and each orchestrator card (domain/skills/_shared/cards/*.md) within 60 lines.
+# check-skill-budgets.sh -- Check that each installed skill's SKILL.md (domain/skills/*/ and
+# adapters/*/templates/skills/*/) stays within the 250-line budget and each orchestrator card
+# (domain/skills/_shared/cards/*.md) within 60 lines.
 #
 # Usage:
 #   ./scripts/check-skill-budgets.sh
@@ -30,6 +31,11 @@ if (( ${#files[@]} == 0 )); then
   echo "check-skill-budgets: ERROR: no SKILL.md files found under domain/skills/*/" >&2
   exit 2
 fi
+
+# The skills an adapter ships are installed too, under the same budget.
+shopt -s nullglob
+files+=("$REPO_ROOT"/adapters/*/templates/skills/*/SKILL.md)
+shopt -u nullglob
 
 for f in "${files[@]}"; do
   lines=$(wc -l < "$f")

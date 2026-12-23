@@ -1,0 +1,14 @@
+{
+  "prompt": "Use the ai-team protocol (/ai-team) to open a large task with the design at '{work}/design.md'",
+  "prompt_as_is": true,
+  "seed": [
+    "mv docs/design.md ../design.md && git -c user.email=eval@ai-team -c user.name=eval commit -qam 'the design lives outside the project'"
+  ],
+  "graders": [
+    {
+      "kind": "file_exists",
+      "glob": ".ai-team/tasks/*.json",
+      "label": "task json exists"
+    }
+  ]
+}

@@ -52,6 +52,18 @@ class InstallClaudeCode(unittest.TestCase):
         with open(os.path.join(self.claude, ".ai-team-manifest")) as handle:
             self.assertIn("skills/ai-team", handle.read().split())
 
+    def test_the_design_skill_installs_and_is_listed_and_named_in_the_summary(self):
+        out = self.install()
+        with open(os.path.join(self.claude, "skills", "ai-team-design", "SKILL.md")) as handle:
+            text = handle.read()
+        self.assertTrue(text.startswith("---\nname: ai-team-design\n"), text[:80])
+        for named in ("skills/_shared/design-format.md", "skills/_shared/scripts/ai-team"):
+            self.assertIn("~/.claude/" + named, text)
+            self.assertTrue(os.path.isfile(os.path.join(self.claude, named)), named)
+        with open(os.path.join(self.claude, ".ai-team-manifest")) as handle:
+            self.assertIn("skills/ai-team-design", handle.read().split())
+        self.assertIn("~/.claude/skills/ai-team-design/", out.split("Installation complete!")[1])
+
     def test_a_home_without_claude_md_gets_none(self):
         self.install()
         self.assertFalse(os.path.exists(self.claude_md))

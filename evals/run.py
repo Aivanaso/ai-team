@@ -3,7 +3,8 @@
 
 Each case under evals/cases/<name>/ is a prompt against a throwaway copy of its fixture
 project, run twice: `without` the rule (no hooks, no skill) and `with` it (the hooks, the `ai-team` skill
-installed in the fixture, and the prompt sent as `/ai-team <prompt>`: the user turning the protocol on). The
+installed in the fixture, and the prompt sent as `/ai-team <prompt>`: the user turning the protocol on; a case with
+`prompt_as_is` sends its prompt unprefixed, and `{work}` in a prompt names the run's directory, which holds project/). The
 organic-* agents are replaced by stubs (`--agents`) that write a marker file and answer
 "ok", so only the orchestrator is under test. Graders read three sources -- the stream-json
 events (Agent tool uses and their subagent_type), the disk (.ai-team/tasks, plans, stub
@@ -62,9 +63,14 @@ def skill_for_this_checkout():
         return handle.read().replace("~/.claude/skills/_shared", os.path.join(REPO, "domain", "skills", "_shared"))
 
 
-def prompt_for(variant, prompt):
-    # `with`: the user turns the protocol on the way they do in a real session, by asking for the skill.
-    return prompt if variant == "without" else "/ai-team " + prompt
+def prompt_for(variant, case, work):
+    """The prompt one run sends. `{work}` names the run's directory: a file a seed moved there is outside the project."""
+    prompt = case["prompt"].replace("{work}", work)
+    # `with`: the user turns the protocol on the way they do in a real session, by asking for the skill. A case
+    # with `prompt_as_is` is about what its own words turn on, so it gets no prefix.
+    if variant == "without" or case.get("prompt_as_is"):
+        return prompt
+    return "/ai-team " + prompt
 
 
 def prepare(case_dir, variant, keep):
@@ -207,7 +213,7 @@ def run_case(name, variants, model, effort, max_turns, repeat, keep):
         for iteration in range(repeat):
             work, project, head = prepare(case_dir, variant, keep)
             seed(project, case.get("seed", []), head)
-            code, events, stderr = run_session(project, prompt_for(variant, case["prompt"]), model, effort, max_turns)
+            code, events, stderr = run_session(project, prompt_for(variant, case, work), model, effort, max_turns)
             print("\n== %s · %s · run %d/%d · claude exit %d · %d events" % (name, variant, iteration + 1, repeat, code, len(events)))
             if code != 0 and not events:
                 print("   claude did not start: %s" % stderr.strip()[-400:])

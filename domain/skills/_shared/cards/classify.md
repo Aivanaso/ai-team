@@ -10,8 +10,7 @@ Every request is classified **aloud**, before any file is touched:
 | bounded change | you can settle it after reading 1–3 files yourself | four lines in chat, the user's yes, one task with one phase |
 | large change | anything else: new flow, several surfaces, unknown territory | design first (card: design) |
 
-In doubt, the heavier class. Mid-task a class only goes up. If a "bounded"
-change needs a 4th file to understand, it was large: say so and switch.
+In doubt, the heavier class. Mid-task a class only goes up. If a "bounded" change needs a 4th file to understand, it was large: say so and switch.
 
 ## Bounded change
 
@@ -41,6 +40,9 @@ change needs a 4th file to understand, it was large: say so and switch.
 ai-team new <slug> --kind large
 ```
 Then card: design. A large change starts with the design, even when it looks clear.
+
+**A request that carries a design path** is a large change whose design is written: `ai-team new <slug> --kind large --design '<path>'`, then `ai-team status` (a draft: card design · approved: card plan, scope pass included, since this session mapped nothing).
+Before that scope pass, show the user the carried-approval lines `new` printed, with their `Check:` commands.
 
 ## The user's word wins
 

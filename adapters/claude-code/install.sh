@@ -20,9 +20,10 @@
 #      hooks untouched, idempotent; `merge-hooks.py <settings> <hooks.json> --remove`
 #      undoes it
 #   5. Installs the `ai-team` skill (the orchestrator's rules, loaded when the
-#      user asks for the protocol) and removes the block older versions
-#      injected into ~/.claude/CLAUDE.md between <!-- ai-team:orchestrator -->
-#      markers
+#      user asks for the protocol) and the `ai-team-design` skill (writes a
+#      design for a repository's thread from a session with no .ai-team/), and
+#      removes the block older versions injected into ~/.claude/CLAUDE.md
+#      between <!-- ai-team:orchestrator --> markers
 #
 # Re-run to update after pulling new changes from the repo.
 # In ~/.claude/CLAUDE.md only that old block is removed; the rest of the file
@@ -181,8 +182,9 @@ done < <(
 
 # Skills that exist only for Claude Code: `ai-team` carries the orchestrator's
 # rules and loads when the user asks for the protocol, so a session that never
-# asks carries none of it. Its paths are written for the installed location, so
-# the rewrite above does not apply.
+# asks carries none of it; `ai-team-design` writes a design for a repository's
+# thread. Their paths are written for the installed location, so the rewrite
+# above does not apply.
 for dir in "$REPO_ROOT/adapters/claude-code/templates/skills/"*/; do
   name=$(basename "$dir")
   dest="$CLAUDE_DIR/skills/$name"
@@ -281,6 +283,7 @@ echo "  Agents:       ~/.claude/agents/*.md"
 echo "  Shared:       ~/.claude/skills/_shared/ (machine.md, cards/, scripts/ai-team)"
 echo "  Hooks:        PreToolUse(Agent) + SessionStart in ~/.claude/settings.json (backup written beside it)"
 echo "  Orchestrator: ~/.claude/skills/ai-team/ -- the protocol is off until the user asks for it (/ai-team)"
+echo "  Design:       ~/.claude/skills/ai-team-design/ -- a design for a repository's thread, from a session with no .ai-team/ (/ai-team-design)"
 echo ""
 echo "  The machine: ~/.claude/skills/_shared/scripts/ai-team status"
 echo "  Uninstall hooks: python3 adapters/claude-code/merge-hooks.py ~/.claude/settings.json adapters/claude-code/templates/hooks.json --remove"

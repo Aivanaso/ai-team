@@ -13,6 +13,11 @@ generated plan to a sub-agent; on a bounded change it implements the phase itsel
 ticket the machine records, and the user's "delega" moves a task to the sub-agent. What must always happen is not asked of the model — it is
 taken away from it and given to the machine.
 
+A design can also be written outside the repository. In Claude Code, a session with no `.ai-team/`
+above it (a workspace that holds several repositories) uses the `ai-team-design` skill, proves the
+file with `ai-team design check <path>`, and hands the sentence that verb prints to the repository's
+thread, which opens a large task on the file.
+
 ```
 request ─► classify aloud ─┬─ question        → answer, nothing saved
                            ├─ bounded change  → 4 approved lines → one-phase plan → the orchestrator implements it
@@ -69,7 +74,7 @@ ai-team/
 │   │   └── skill-style-guide.md
 │   ├── organic-scout/ · organic-implementer/ · organic-reviewer/ · organic-security/ · organic-retro/
 ├── adapters/
-│   ├── claude-code/                  # install.sh, merge-hooks.py, templates/{skills/ai-team/,hooks.json,agents/}
+│   ├── claude-code/                  # install.sh, merge-hooks.py, templates/{skills/{ai-team,ai-team-design}/,hooks.json,agents/}
 │   └── opencode/                     # install.sh, templates/{AGENTS.md,opencode.json} — machine yes, hooks no
 ├── evals/                            # layer-3 evals: the orchestrator against fixture projects with stub agents
 ├── scripts/
@@ -89,7 +94,8 @@ ai-team/
 
 Copies skills to `~/.claude/skills/`, agents to `~/.claude/agents/`, registers the two hooks in
 `~/.claude/settings.json` (backup first, foreign hooks untouched, idempotent) and installs the
-orchestrator's rules as the `ai-team` skill, loaded when you ask for the protocol. The block an
+orchestrator's rules as the `ai-team` skill, loaded when you ask for the protocol, beside the
+`ai-team-design` skill that writes a design for a repository's thread. The block an
 older install injected into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers
 is removed, and the rest of that file stays as it was.
 

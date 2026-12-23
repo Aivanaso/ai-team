@@ -1,7 +1,7 @@
 # ai-team — Claude Code Adapter
 
 Install the ai-team framework — a task state machine, two hooks, nine orchestrator cards and
-five sub-agent skills — for use with Claude Code.
+five sub-agent skills, plus the two skills of the main conversation — for use with Claude Code.
 
 ## Install
 
@@ -24,7 +24,7 @@ Claude Code installed. `python3` (standard library only) on `PATH`: it runs the 
 2. **Rewrites skill paths** in the installed `.md` files — relative `skills/_shared/…` references become `~/.claude/skills/_shared/…`, idempotently.
 3. **Copies agent files** to `~/.claude/agents/` (model and effort per worker live in their frontmatter).
 4. **Registers two hooks** in `~/.claude/settings.json` through `merge-hooks.py`: `PreToolUse` on `Agent` (a sub-agent named `organic-*` needs an open ticket, else the launch is denied with the exact command to run) and `SessionStart` on `startup|clear|compact` (with a task in progress it prints `ai-team status` into the session's context and names the `ai-team` skill; with a ledger and no task it prints one line saying the protocol is off and how the user turns it on; outside a project it is silent). A backup `settings.json.bak-<UTC stamp>` is written first; every foreign hook and setting survives byte for byte; re-running is idempotent.
-5. **Installs the `ai-team` skill** from `templates/skills/ai-team/` into `~/.claude/skills/ai-team/`: the orchestrator's rules, loaded when the user asks for the protocol.
+5. **Installs the two adapter skills** from `templates/skills/`: `ai-team` into `~/.claude/skills/ai-team/`, the orchestrator's rules, loaded when the user asks for the protocol; `ai-team-design` into `~/.claude/skills/ai-team-design/`, which writes a design for a repository's thread from a session with no `.ai-team/`.
 6. **Removes the block older versions injected** into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers. A file without the block is not rewritten, a missing file is not created, and a file with an opening marker and no closing one is left as it is with a warning.
 
 User content outside the markers, and every hook not ours, is never modified.
@@ -44,6 +44,16 @@ one card the moment names (`~/.claude/skills/_shared/cards/<card>.md`). The mach
 contract — verbs, ticket conditions, the task JSON, the inputs it parses — is
 `~/.claude/skills/_shared/machine.md`.
 
+## A design written outside the repository
+
+A session with no `.ai-team/` above it (a workspace that holds several repositories) writes the
+design with `/ai-team-design`: one file per repository, in the shape of
+`~/.claude/skills/_shared/design-format.md`, proven complete by `ai-team design check <path>`. That
+verb's last line is the sentence for the repository's thread: it names the protocol and the file's
+path. The thread opens a large task on the file (`ai-team new <slug> --kind large --design '<path>'`)
+and goes on from the plan when the design arrived approved, or from the security gate when it arrived
+as a draft, whose approval is the user's yes given in that thread.
+
 ## Idempotency
 
 Safe to re-run after pulling. The installer wipes and
@@ -62,4 +72,4 @@ this checkout's hooks — see `evals/README.md`.
 python3 adapters/claude-code/merge-hooks.py ~/.claude/settings.json adapters/claude-code/templates/hooks.json --remove
 ```
 Then delete
-`~/.claude/skills/{organic-*,_shared,ai-team}` and the framework's `~/.claude/agents/organic-*.md`.
+`~/.claude/skills/{organic-*,_shared,ai-team,ai-team-design}` and the framework's `~/.claude/agents/organic-*.md`.
