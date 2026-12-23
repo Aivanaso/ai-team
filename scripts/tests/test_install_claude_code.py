@@ -1,5 +1,6 @@
 """adapters/claude-code/install.sh: the orchestrator's rules ship as the `ai-team` skill, loaded
-when the user asks for the protocol, and the block older versions injected into
+when the user asks for the protocol, a task is in progress or the repository's config says
+`protocol: true`, and the block older versions injected into
 ~/.claude/CLAUDE.md is removed with the rest of that user-owned file left as it was."""
 
 import os

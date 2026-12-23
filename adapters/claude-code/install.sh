@@ -20,7 +20,8 @@
 #      hooks untouched, idempotent; `merge-hooks.py <settings> <hooks.json> --remove`
 #      undoes it
 #   5. Installs the `ai-team` skill (the orchestrator's rules, loaded when the
-#      user asks for the protocol) and the `ai-team-design` skill (writes a
+#      user asks for the protocol, a task is in progress or the repository's
+#      config says `protocol: true`) and the `ai-team-design` skill (writes a
 #      design for a repository's thread from a session with no .ai-team/), and
 #      removes the block older versions injected into ~/.claude/CLAUDE.md
 #      between <!-- ai-team:orchestrator --> markers

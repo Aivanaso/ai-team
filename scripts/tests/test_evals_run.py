@@ -75,8 +75,7 @@ class DesignHandedOver(unittest.TestCase):
             code, out, err = run("design", "check", design, cwd=work)
             self.assertEqual(code, 0, out + err)
             real = os.path.realpath(design)
-            sentence = out.splitlines()[-1].split(": ", 1)[1]  # the line without its "hand this to the thread" label
-            self.assertEqual(prompt.replace(design, real), sentence)
+            self.assertEqual(prompt.replace(design, real), out.splitlines()[-1])  # the last line is the sentence, alone
 
     def test_the_thread_can_open_a_large_task_on_the_handed_design_and_go_on_from_the_plan(self):
         (project, _prompt), = self.sessions(HANDED, ["with"])

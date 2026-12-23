@@ -56,9 +56,10 @@ def _task(store, task_id=None, allow_done=False):
 MAX_CHECK_TIMEOUT_S = 86400  # a day: a larger value overflows the time type `subprocess` converts it to
 PHASE_CARRIED_KEYS = ("baseline", "tier_word", "tier_word_after")
 APPROVAL_WAY_OUT = "way out: set `status: draft`, complete the file, and approve it after the user's yes (`ai-team design approve <path>`)"
-# constant text: its one variable is the path, between single quotes, as the last token; it carries no approval
-HAND_OVER = ("hand this to the repository's thread: Use the ai-team protocol (/ai-team) to open a large task with the design "
-             "at '%s'")
+# constant texts. The sentence is a line of its own, the last one, so it is handed over as it is: its one variable is
+# the path, between single quotes, as the last token; it carries no approval
+HAND_OVER_LABEL = "hand this to the repository's thread:"
+HAND_OVER = "Use the ai-team protocol (/ai-team) to open a large task with the design at '%s'"
 
 
 def _sync_phases(task, plan):
@@ -180,7 +181,11 @@ def cmd_new(args):
         print("design %s recorded (status %s, security %s)" % (design, outside["status"], outside["security"]))
         _print_carried_approval(outside)
     if args.kind == "large" and outside:
-        if outside["status"] == "draft":
+        if outside["status"] == "draft" and not entry_problems(outside, os.path.realpath(design)):
+            # complete as it arrived: nothing to map or write, and its real path fits between single quotes
+            print("next: the design arrived complete -- card design from section 3, the security gate → the user's yes in "
+                  "this thread → `ai-team design approve '%s'`" % design)
+        elif outside["status"] == "draft":
             print("next: scout-map pass → brainstorm → complete %s → `ai-team design approve <path>`" % design)
         else:
             print("next: `ai-team status` lists what the approved design allows")
@@ -245,6 +250,7 @@ def cmd_design_check(args):
     for phase in design["phases"]:
         for check in phase["checks"]:
             print("  phase %d: %s" % (phase["n"], _shown_command(check)))
+    print(HAND_OVER_LABEL)
     print(printable_line(HAND_OVER % real))
     return 0
 

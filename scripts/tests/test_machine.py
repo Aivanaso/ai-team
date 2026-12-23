@@ -718,8 +718,8 @@ class OutsideDesign(OutsideCase):
 
 COMPLETE = DESIGN_ES.format(security="not-needed", security_body="No aplica.")
 APPROVED = COMPLETE.replace("status: draft", "status: approved")
-HAND_OVER = ("hand this to the repository's thread: Use the ai-team protocol (/ai-team) to open a large task with the design "
-             "at '%s'")
+HAND_OVER_LABEL = "hand this to the repository's thread:"
+HAND_OVER = "Use the ai-team protocol (/ai-team) to open a large task with the design at '%s'"
 # one row per entry rule: its name, the edit that breaks a complete approved design, what the problem line says
 UNFIT = (
     ("security pending", lambda t: t.replace("security: not-needed", "security: pending"), "security: pending"),
@@ -777,6 +777,7 @@ class DesignCheck(OutsideCase):
             "the repository will run these Check: commands:",
             '  phase 1: python3 -c "import src.flags"',
             '  phase 2: python3 -c "import src.app"',
+            HAND_OVER_LABEL,
             HAND_OVER % design,
         ])
 
@@ -786,7 +787,22 @@ class DesignCheck(OutsideCase):
         lines = self._lines(self.check(self._outside(text=text))[0])
         self.assertIn("  phase 2: true\\xa0#; echo 'two  spaces'\\x0b\\u2800", lines)
         self.assertIn("  phase 2: " + long, lines)
-        self.assertTrue(lines[-1].startswith("hand this to the repository's thread: "))
+        self.assertEqual(lines[-2], HAND_OVER_LABEL)
+        self.assertTrue(lines[-1].startswith("Use the ai-team protocol (/ai-team) "), lines[-1])
+
+    def test_a_complete_draft_recorded_from_outside_starts_at_the_security_gate(self):
+        design = self._outside(security="pending")
+        _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        self.assertEqual(self._lines(out)[-1],
+                         "next: the design arrived complete -- card design from section 3, the security gate → the user's yes in "
+                         "this thread → `ai-team design approve '%s'`" % design)
+
+    def test_an_unfinished_draft_recorded_from_outside_is_completed_first(self):
+        without_phases = dict((name, edit) for name, edit, _ in UNFIT)["no phase"](COMPLETE)
+        design = self._outside(text=without_phases)
+        _, out, _ = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        last = self._lines(out)[-1]
+        self.assertEqual(last, "next: scout-map pass → brainstorm → complete %s → `ai-team design approve <path>`" % design)
 
     def test_it_answers_the_same_inside_a_project_and_reads_no_task(self):
         design = self._outside()
@@ -4034,7 +4050,9 @@ class DesignSkillTexts(unittest.TestCase):
     def test_the_design_card_says_where_a_design_that_arrived_written_starts(self):
         card = self.card("design.md")
         for phrase in ("A design that arrived written", "the security gate", "the user's own yes given in this thread",
-                       "after the threat-model", "after its `Check:` commands are shown", "carries no approval"):
+                       "after the threat-model", "after `ai-team design check '<path>'` exits 0",
+                       "the `Check:` commands it lists are shown to the user", "carries no approval",
+                       "`ai-team design approve '<the file the Design line of status names>'`"):
             self.assertIn(phrase, card)
         self.assertLessEqual(len(self.text("domain", "skills", "_shared", "cards", "design.md").splitlines()), 60)
 

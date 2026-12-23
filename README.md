@@ -95,7 +95,8 @@ ai-team/
 
 Copies skills to `~/.claude/skills/`, agents to `~/.claude/agents/`, registers the two hooks in
 `~/.claude/settings.json` (backup first, foreign hooks untouched, idempotent) and installs the
-orchestrator's rules as the `ai-team` skill, loaded when you ask for the protocol, beside the
+orchestrator's rules as the `ai-team` skill, loaded when you ask for the protocol, while a task is
+in progress or when the repository's `.ai-team/config.yaml` says `protocol: true`, beside the
 `ai-team-design` skill that writes a design for a repository's thread. The block an
 older install injected into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers
 is removed, and the rest of that file stays as it was.
