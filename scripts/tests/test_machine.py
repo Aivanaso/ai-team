@@ -4,6 +4,7 @@ settlement rules, the commit gate, attempts, rulings, deferrals and the engram f
 import errno
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -12,10 +13,10 @@ import unittest
 from unittest import mock
 
 from helpers import (
-    DESIGN_ES, SCOPE_REPORT, STRICT_PREFIX_MIRROR, STRICT_UNIT_MIRROR, STRICT_WITHOUT_MIRROR, ProjectCase,
+    DESIGN_ES, REPO_ROOT, SCOPE_REPORT, STRICT_PREFIX_MIRROR, STRICT_UNIT_MIRROR, STRICT_WITHOUT_MIRROR, ProjectCase,
     finding, fragment, full_receipt, receipt_block, run, scope_report_listing,
 )
-from ai_team.store import atomic_write
+from ai_team.store import atomic_write, find_root
 
 
 class NoProject(unittest.TestCase):
@@ -713,6 +714,286 @@ class OutsideDesign(OutsideCase):
         self._assert_disguise_visible(out)
 
 
+COMPLETE = DESIGN_ES.format(security="not-needed", security_body="No aplica.")
+APPROVED = COMPLETE.replace("status: draft", "status: approved")
+HAND_OVER = ("hand this to the repository's thread: Use the ai-team protocol (/ai-team) to open a large task with the design "
+             "at '%s'")
+# one row per entry rule: its name, the edit that breaks a complete approved design, what the problem line says
+UNFIT = (
+    ("security pending", lambda t: t.replace("security: not-needed", "security: pending"), "security: pending"),
+    ("no security key", lambda t: t.replace("security: not-needed\n", ""), "`security:` takes"),
+    ("no objective", lambda t: t.replace("Añadir un flag que apague la función sin tocar el resto.", ""), "## Objective is empty"),
+    ("no decision", lambda t: re.sub(r"(## Decisiones\n).*?(## Diseño)", r"\1\n\2", t, flags=re.S), "## Decisions has no bullet"),
+    ("no phase", lambda t: t.split("### Fase 1")[0], "## Phases has no"),
+    ("phases out of order", lambda t: t.replace("### Fase 2", "### Fase 3"), "number 1..N"),
+    ("no scenario", lambda t: t.replace("- Dado el flag apagado, cuando se calcula VALUE, entonces vale 1.\n", ""),
+     "phase 2 has no Escenarios"),
+    ("no check", lambda t: t.replace('Check: `python3 -c "import src.app"`', ""), "phase 2 has no Check"),
+    ("no reason", lambda t: t.replace("\nNo aplica.\n", "\n"), "gives no reason"),
+    ("climbing surface", lambda t: t.replace("`src/flags.py` (nueva)", "`../otro/flags.py` (nueva)"),
+     "`../otro/flags.py` (nueva) — el flag\" holds a `..` segment"),
+)
+
+
+class DesignCheck(OutsideCase):
+    """`design check`: the one verb that answers with no ledger. Exit 0 names the file, the commands the repository
+    will run and, last, the sentence for its thread; exit 1 names each problem; it writes nothing."""
+
+    def check(self, path, expect=0, cwd=None):
+        code, out, err = run("design", "check", path, cwd=cwd or self.elsewhere, env=self.env)
+        self.assertEqual(code, expect, "stdout:\n%s\nstderr:\n%s" % (out, err))
+        return out, err
+
+    def _lines(self, out):
+        lines = out.split("\n")
+        self.assertEqual(lines.pop(), "")
+        return lines
+
+    def test_a_complete_draft_is_accepted_with_no_ledger_and_left_as_it_was(self):
+        design = self._outside(security="pending")
+        before = self._bytes(design)
+        self.assertIsNone(find_root(self.elsewhere))
+        for typed in (design, "design.md"):  # a relative path is read from the working directory
+            lines = self._lines(self.check(typed)[0])
+            self.assertEqual(lines[0], "design %s is complete (status draft, security pending, 2 decisions, 2 phases)" % design)
+            self.assertEqual(lines[1], "it travels as a draft: the repository's thread runs the security pass and asks for the approval")
+            self.assertEqual(lines[-1], HAND_OVER % design)
+        self.assertEqual(self._bytes(design), before)
+        self.assertEqual(os.listdir(self.elsewhere), ["design.md"])
+
+    def test_the_arrival_line_says_what_the_thread_does_with_the_status_and_the_security(self):
+        approved = self._lines(self.check(self._outside(status="approved"))[0])
+        self.assertEqual(approved[1], "it travels approved: the repository's thread starts at the plan")
+        for security in ("not-needed", "done"):
+            draft = self._lines(self.check(self._outside(security=security))[0])
+            self.assertEqual(draft[1], "it travels as a draft: the repository's thread asks for the approval")
+
+    def test_each_command_is_listed_with_its_phase_before_the_sentence(self):
+        design = self._outside()
+        lines = self._lines(self.check(design)[0])
+        self.assertEqual(lines[2:], [
+            "the repository will run these Check: commands:",
+            '  phase 1: python3 -c "import src.flags"',
+            '  phase 2: python3 -c "import src.app"',
+            HAND_OVER % design,
+        ])
+
+    def test_a_command_line_is_the_text_the_shell_will_get_whole_and_with_its_spaces(self):
+        long = "echo " + "x" * 300
+        text = COMPLETE + "Check: `true\u00a0#; echo 'two  spaces'\x0b\u2800`\nCheck: `%s`\n" % long
+        lines = self._lines(self.check(self._outside(text=text))[0])
+        self.assertIn("  phase 2: true\\xa0#; echo 'two  spaces'\\x0b\\u2800", lines)
+        self.assertIn("  phase 2: " + long, lines)
+        self.assertTrue(lines[-1].startswith("hand this to the repository's thread: "))
+
+    def test_it_answers_the_same_inside_a_project_and_reads_no_task(self):
+        design = self._outside()
+        self.write(".ai-team/tasks/2026-09-05-broken.json", "{not json")
+        inside, _ = self.check(design, cwd=self.root)
+        self.assertEqual(inside, self.check(design)[0])
+
+    def test_each_unfit_design_is_one_line_per_problem_and_no_sentence(self):
+        for name, edit, said in UNFIT:
+            with self.subTest(name):
+                text = edit(COMPLETE)
+                self.assertNotEqual(text, COMPLETE)
+                if name in ("security pending", "no reason"):  # rules of an approved file: the draft passes
+                    self.check(self._outside(text=text))
+                    continue
+                out, _ = self.check(self._outside(text=text), expect=1)
+                self.assertEqual(len(self._lines(out)), 1, out)
+                self.assertIn(said, out)
+                self.assertNotIn("hand this to", out)
+
+    def test_an_approved_design_that_is_unfit_names_the_problem_and_the_way_out(self):
+        for name, edit, said in UNFIT:
+            with self.subTest(name):
+                lines = self._lines(self.check(self._outside(text=edit(APPROVED)), expect=1)[0])
+                self.assertEqual(len(lines), 2, lines)
+                self.assertIn(said, lines[0])
+                for phrase in ("`status: draft`", "complete the file", "the user's yes"):
+                    self.assertIn(phrase, lines[1])
+
+    def test_two_problems_are_two_lines(self):
+        text = UNFIT[2][1](UNFIT[7][1](COMPLETE))
+        lines = self._lines(self.check(self._outside(text=text), expect=1)[0])
+        self.assertEqual(len(lines), 2, lines)
+
+    def test_a_status_or_security_the_machine_does_not_take_is_named(self):
+        for text, key in ((COMPLETE.replace("status: draft", "status: ready"), "`status:` takes"),
+                          (COMPLETE.replace("security: not-needed", "security: TBD"), "`security:` takes"),
+                          ("just some notes\n", "`status:` takes")):
+            out, _ = self.check(self._outside(text=text), expect=1)
+            self.assertIn(key, out)
+
+    def test_what_is_quoted_from_the_file_is_one_printable_line_and_cut(self):
+        for text in (COMPLETE.replace("status: draft", "status: " + "z" * 5000),
+                     COMPLETE.replace("security: not-needed", "security: \x1b[31m" + "z" * 5000),
+                     COMPLETE.replace("`src/flags.py` (nueva)", "`../" + "z" * 5000 + "` \x1b"),
+                     COMPLETE.replace("### Fase 1", "### Fase " + "7" * 4000)):
+            lines = self._lines(self.check(self._outside(text=text), expect=1)[0])
+            for line in lines:
+                self.assertTrue(line.isprintable(), repr(line[:80]))
+                self.assertLess(len(line), 400, line[:80])
+
+    def test_a_path_the_sentence_cannot_carry_is_a_problem(self):
+        for name, said in (("it's/design.md", "holds a `'`"), ("two  spaces/design.md", "not one printable line"),
+                           ("two\nlines/design.md", "not one printable line")):
+            with self.subTest(name):
+                lines = self._lines(self.check(self._outside(name), expect=1)[0])
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn(said, lines[0])
+                self.assertNotIn("hand this to", lines[0])
+
+    def test_a_path_that_holds_no_design_to_read_ends_in_one_line_naming_it(self):
+        undecodable = self._outside("bytes.md", text=b"---\nstatus: draft\n---\n\xff\n")
+        huge = self._outside("huge.md", text=COMPLETE.replace("### Fase 1", "### Fase " + "9" * 5000))
+        for path in (os.path.join(self.elsewhere, "missing.md"), self.elsewhere, undecodable, huge):
+            out, err = self.check(path, expect=2)
+            self.assertEqual(out, "")
+            self._assert_one_line_naming(err, path)
+        _, err = self.check(self._outside("two\nlines/bytes.md", text=b"\xff"), expect=2)
+        self._assert_one_line_naming(err, "two lines/bytes.md")
+
+
+class DesignRecordedApproved(OutsideCase):
+    """`new --design` on an outside file and `design attach` record a file that says `approved` only when it meets every
+    entry rule; a draft keeps being recorded and completed afterwards."""
+
+    def _assert_refusal(self, err, said):
+        self.assertIn(said, err)
+        for phrase in ("`status: draft`", "complete the file", "the user's yes"):
+            self.assertIn(phrase, err)
+
+    def test_new_refuses_each_unfit_approved_design_and_creates_no_task(self):
+        for name, edit, said in UNFIT:
+            with self.subTest(name):
+                design = self._outside(text=edit(APPROVED))
+                expect = 2 if name == "no security key" else 1  # outside, a file with no `security:` is no design at all
+                _, _, err = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design, expect=expect)
+                if expect == 1:
+                    self._assert_refusal(err, said)
+                self._no_task_was_created()
+
+    def test_attach_refuses_each_unfit_approved_design_and_records_nothing(self):
+        self._large()
+        before = self._task_bytes()
+        for name, edit, said in UNFIT:
+            with self.subTest(name):
+                expect = 2 if name == "no security key" else 1
+                _, _, err = self.ai("design", "attach", self._outside(text=edit(APPROVED)), expect=expect)
+                if expect == 1:
+                    self._assert_refusal(err, said)
+                self.assertEqual(self._task_bytes(), before)
+
+    def test_attach_applies_the_rules_to_an_approved_design_inside_the_project(self):
+        self._large()
+        before = self._task_bytes()
+        for name, edit, said in UNFIT:
+            with self.subTest(name):
+                _, _, err = self.ai("design", "attach", self.write(".ai-team/designs/x.md", edit(APPROVED)), expect=1)
+                self._assert_refusal(err, said)
+                self.assertEqual(self._task_bytes(), before)
+
+    def test_an_approved_design_in_a_directory_with_an_apostrophe_is_refused_by_both(self):
+        design = self._outside("it's/design.md", status="approved")
+        _, _, err = self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design, expect=1)
+        self._assert_refusal(err, "holds a `'`")
+        self._no_task_was_created()
+        self._large()
+        _, _, err = self.ai("design", "attach", design, expect=1)
+        self._assert_refusal(err, "holds a `'`")
+
+    def test_a_draft_with_no_phases_is_recorded_as_before(self):
+        design = self._outside(security="pending", text=COMPLETE.split("### Fase 1")[0])
+        self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        self.assertEqual(self.task()["design"], design)
+        self.ai("design", "attach", design)
+
+
+class OutsideSecurityGate(OutsideCase):
+    """`design approve` and `plan generate` pass an outside design's security gate on `not-needed` or `done` alone."""
+
+    def _set(self, design, old, new):
+        text = self._bytes(design).decode("utf-8")
+        self.assertIn(old, text)
+        with open(design, "w", encoding="utf-8") as handle:
+            handle.write(text.replace(old, new))
+
+    def test_a_security_value_edited_after_the_record_passes_neither_verb(self):
+        design = self._outside(security="pending")
+        self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", design)
+        self._set(design, "security: pending", "security: TBD")
+        _, _, err = self.ai("design", "approve", design, expect=2)
+        for value in ("`security: pending`", "`not-needed`", "`done`"):
+            self.assertIn(value, err)
+        self._set(design, "status: draft", "status: approved")
+        _, _, err = self.ai("plan", "generate", "--scope-skipped", "covered by the map", expect=1)
+        self.assertIn("security: 'TBD'", err)
+        self.assertIn("`not-needed` or `done`", err)
+        self.assertIsNone(self.task()["plan"])
+        self._set(design, "security: TBD", "security: done")
+        self.ai("plan", "generate", "--scope-skipped", "covered by the map")
+
+    def test_an_inside_path_that_leads_outside_is_held_to_the_outside_gate(self):
+        design = self._outside(status="approved")
+        os.symlink(design, os.path.join(self.root, "design-link.md"))
+        self.ai("new", "2026-09-05-demo", "--kind", "large")
+        task = self.task()
+        task["design"] = "design-link.md"  # recorded while it was an inside file, a link afterwards
+        self.write(".ai-team/tasks/%s.json" % task["task"], json.dumps(task))
+        self._set(design, "security: not-needed", "security: TBD")
+        _, _, err = self.ai("plan", "generate", "--scope-skipped", "covered by the map", expect=1)
+        self.assertIn("security: 'TBD'", err)
+
+
+class DesignFormatTexts(ProjectCase):
+    """One format file; the card and machine.md point to it; every text that sends a design back to approval names
+    the user's yes."""
+
+    def text(self, *parts):
+        with open(os.path.join(REPO_ROOT, "domain", "skills", "_shared", *parts), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_the_skeleton_of_the_format_file_passes_design_check_as_it_is(self):
+        skeleton = re.search(r"^```markdown\n(.*?)^```$", self.text("design-format.md"), re.S | re.M).group(1)
+        directory = tempfile.mkdtemp(prefix="ai-team-skeleton-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = os.path.join(directory, "design.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(skeleton)
+        code, out, err = run("design", "check", path, cwd=directory, env=self.env)
+        self.assertEqual(code, 0, out + err)
+
+    def test_the_card_and_machine_md_point_to_the_format_file_and_copy_no_frontmatter(self):
+        for parts in (("cards", "design.md"), ("machine.md",)):
+            text = self.text(*parts)
+            self.assertIn("design-format.md", text, parts)
+            self.assertNotIn("map_report", text, parts)
+        self.assertLessEqual(len(self.text("cards", "design.md").splitlines()), 60)
+
+    def test_the_refusals_of_a_file_that_is_no_design_point_to_the_format_file(self):
+        note = self.write("note.md", "---\nstatus: ready\n---\n")
+        self.ai("new", "2026-09-05-demo", "--kind", "large")
+        for text in ("---\nstatus: ready\n---\n", "---\nstatus: draft\n---\n"):
+            outside = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+            with outside:
+                outside.write(text)
+            self.addCleanup(os.unlink, outside.name)
+            _, _, err = self.ai("design", "attach", outside.name, expect=2)
+            self.assertIn("_shared/design-format.md", err)
+        self.assertTrue(note)
+
+    def test_the_machine_md_re_approval_line_names_the_users_yes(self):
+        section = self.text("machine.md").split("**Where a design lives.**")[1].split("**Scope report**")[0]
+        line = next(line for line in section.splitlines() if "A change after approval" in line)
+        self.assertIn("the user's yes", line)
+
+    def test_the_attempt_seven_row_of_the_delegate_card_names_the_users_yes(self):
+        row = next(line for line in self.text("cards", "delegate.md").splitlines() if line.startswith("| 7 |"))
+        self.assertIn("the user's yes", row)
+
+
 class OutsideFlow(OutsideCase):
     """The verbs after the entry ones read and write the outside design in place: no copy in the project, no
     link replaced, its permission bits kept, and a refused read or write reported in one line."""
@@ -1023,6 +1304,7 @@ class SurfacesStayInside(ProjectCase):
         _, _, err = self.ai("plan", "generate", "--scope-skipped", "covered by the map", expect=1)
         self.assertIn("status: draft", err)
         self.assertIn("ai-team design approve", err)
+        self.assertIn("the user's yes", err)
         self._design(self.SURFACE)
         self.write(self.DESIGN, self.read(self.DESIGN).replace("status: approved", "status: draft"))
         self.ai("design", "approve", self.DESIGN)
@@ -1575,6 +1857,8 @@ class LargeFlow(ProjectCase):
             self.assertEqual(self.task()["phases"][0]["attempts"], attempt)
         _, _, err = self.ai("acquire", "implementer", "--phase", "1", expect=1)
         self.assertIn("reopen the design", err)
+        self.assertIn("the user's yes", err)
+        self.assertIn("status: draft", err)
         # a blocked implementer widens the phase with a recorded reason
         self.ai("plan", "amend", "--phase", "1", "--reason", "needs src/util.py", "--file", "src/util.py")
         plan = self.read(self.task()["plan"])

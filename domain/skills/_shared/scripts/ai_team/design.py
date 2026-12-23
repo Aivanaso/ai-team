@@ -1,4 +1,4 @@
-"""The design file: what the machine reads from the path the task records -- `.ai-team/designs/<task>.md`,
+"""The design file (format: `_shared/design-format.md`): what the machine reads from the path the task records -- `.ai-team/designs/<task>.md`,
 another file inside the project, or a file outside it, recorded by its absolute real path and read and
 written in place.
 
@@ -40,6 +40,10 @@ CLIMB = re.compile(r"(?<![\w.-])[_-]*\.\.(?=(?:[_-]+\.?)?(?![\w.-]))")
 MARKDOWN_ESCAPE = re.compile(r"\\(?=[^\w\s])")
 NOT_APPLICABLE = re.compile(r"^\s*(no aplica|not applicable|n/a)\b", re.IGNORECASE)
 NEW_MARK = re.compile(r"\((nueva|nuevo|new)\)", re.IGNORECASE)
+STATUS_VALUES = ("draft", "approved")
+SECURITY_VALUES = ("pending", "not-needed", "done")
+SETTLED_SECURITY = ("not-needed", "done")  # what passes the security gate of a design outside the project
+QUOTE_LIMIT = 120  # characters of a value read from the file that a problem line quotes
 
 
 def _canonical(name, aliases):
@@ -265,6 +269,7 @@ def load_design(path):
         "objective": _prose(sections.get("objective", [])),
         "decisions": bullets(sections.get("decisions", [])),
         "security_measures": security_items,
+        "security_prose": _prose(security_lines),
         "out_of_scope": bullets(sections.get("out_of_scope", [])),
         "surfaces": _surface_paths(surface_items),
         "climbing_surfaces": [item for item in surface_items if _holds_climb(item)],
@@ -273,13 +278,19 @@ def load_design(path):
     }
 
 
-def design_problems(design, require_approved=True):
-    """What keeps this design from generating a plan. Empty list = usable."""
+def _cut(value):
+    """A value read from the file as a problem line shows it: one printable line of at most QUOTE_LIMIT characters."""
+    line = printable_line(value)
+    return line if len(line) <= QUOTE_LIMIT else line[:QUOTE_LIMIT] + "..."
+
+
+def _quoted(value):
+    return "nothing" if value is None else "'%s'" % _cut(value)
+
+
+def _content_problems(design):
+    """What is missing from the design's sections and phases."""
     problems = []
-    if require_approved and design["status"] != "approved":
-        problems.append("design status is %r -- the user's yes flips it: `ai-team design approve <path>`" % design["status"])
-    if design["security"] == "pending":
-        problems.append("design says security: pending -- settle the threat-model first, or set security: not-needed with a reason")
     if not design["objective"]:
         problems.append("## Objetivo / ## Objective is empty")
     if not design["decisions"]:
@@ -287,12 +298,53 @@ def design_problems(design, require_approved=True):
     if not design["phases"]:
         problems.append("## Fases / ## Phases has no `### Fase N — Title` block")
     for index, phase in enumerate(design["phases"], start=1):
+        number = _cut(phase["n"])
         if phase["n"] != index:
-            problems.append("phase headers must number 1..N in order (got %d at position %d)" % (phase["n"], index))
+            problems.append("phase headers must number 1..N in order (got %s at position %d)" % (number, index))
         if not phase["scenarios"]:
-            problems.append("phase %d has no Escenarios/Scenarios bullets" % phase["n"])
+            problems.append("phase %s has no Escenarios/Scenarios bullets" % number)
         if not phase["checks"]:
-            problems.append("phase %d has no Check: command in backticks" % phase["n"])
+            problems.append("phase %s has no Check: command in backticks" % number)
+    return problems
+
+
+def design_problems(design, require_approved=True, outside=False):
+    """What keeps this design from generating a plan. Empty list = usable. `outside` (the file lies outside the
+    project) narrows the security gate to SETTLED_SECURITY."""
+    problems = []
+    if require_approved and design["status"] != "approved":
+        problems.append("design status is %s -- the user's yes flips it: `ai-team design approve <path>`" % _quoted(design["status"]))
+    if design["security"] == "pending":
+        problems.append("design says security: pending -- settle the threat-model first, or set security: not-needed with a reason")
+    elif outside and design["security"] not in SETTLED_SECURITY:
+        problems.append("design says security: %s -- a design outside the project passes this gate only on `not-needed` or `done` "
+                        "(write `security: pending` for the threat-model, or `not-needed` with its reason)" % _quoted(design["security"]))
+    return problems + _content_problems(design)
+
+
+def entry_problems(design, real_path):
+    """What keeps the file at `real_path` (its absolute real path) from being a design the machine records, one line
+    each. `design check` applies these to any design; `new --design` and `design attach` apply them to a file that says
+    `approved`, and complete a draft afterwards."""
+    problems = []
+    if "'" in real_path:
+        problems.append("the file's real path holds a `'`, which would end the quoted path of the hand-over sentence -- rename the file "
+                        "or its directory: %s" % printable_line(real_path))
+    elif printable_line(real_path) != real_path:
+        problems.append("the file's real path is not one printable line (a newline, tab, control character or run of spaces) -- rename "
+                        "the file or its directory: %s" % printable_line(real_path))
+    if design["status"] not in STATUS_VALUES:
+        problems.append("frontmatter `status:` takes `draft` or `approved` (it holds %s)" % _quoted(design["status"]))
+    approved = design["status"] == "approved"
+    if design["security"] not in SECURITY_VALUES:
+        problems.append("frontmatter `security:` takes `pending`, `not-needed` or `done` (it holds %s)" % _quoted(design["security"]))
+    elif approved and design["security"] == "pending":
+        problems.append("`status: approved` with `security: pending` -- the security pass runs on a draft, before the approval")
+    elif approved and design["security"] == "not-needed" and not design["security_prose"]:
+        problems.append("`security: not-needed` and `## Security` gives no reason -- write why no security pass is needed")
+    problems += _content_problems(design)
+    for item in design["climbing_surfaces"]:
+        problems.append("named surface \"%s\" holds a `..` segment -- write the file's path from the repository root" % _cut(item))
     return problems
 
 

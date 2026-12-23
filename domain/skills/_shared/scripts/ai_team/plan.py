@@ -180,7 +180,8 @@ def _refuse_climbing_surfaces(climbing):
     if climbing:
         raise MachineError("design surface \"%s\" holds a `..` segment -- write that bullet under `### Named surfaces` with the file's path from "
                            "the project root and no `..` in it (another repository is another task), set the design to `status: draft`, "
-                           "approve it again with `ai-team design approve <path>`, then run `ai-team plan generate`" % printable_line(climbing[0]))
+                           "approve it again on the user's yes with `ai-team design approve <path>`, then run `ai-team plan generate`"
+                           % printable_line(climbing[0]))
 
 
 def build_plan(task, design, design_rel, scope=None, scope_rel=None, scope_skipped=None, runner=None, *, config):

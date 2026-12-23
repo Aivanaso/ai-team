@@ -15,7 +15,7 @@ Moving a bounded task from your own route: settle your open ticket `blocked` wit
 | 1 | fresh `organic-implementer` | sonnet · high |
 | 2–4 | **the same** implementer, resumed with `SendMessage` and the findings; a fresh one when the previous attempt was yours | (its own) |
 | 5–6 | fresh implementer | opus · high |
-| 7 | denied — reopen the design (amend, approve, regenerate) | — |
+| 7 | denied — reopen the design (amend, approve on the user's yes, regenerate) | — |
 
 ## The launch prompt (attempt 1, 5, 6)
 

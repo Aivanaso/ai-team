@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from helpers import DESIGN_ES
-from ai_team.design import approve, design_problems, load_design, parse_frontmatter
+from ai_team.design import approve, design_problems, entry_problems, load_design, parse_frontmatter
 from ai_team.store import MachineError
 
 DESIGN_EN = """---
@@ -130,6 +130,32 @@ class Parser(unittest.TestCase):
         self.assertEqual(fields["title"], "Flag de ejemplo")
         with self.assertRaises(MachineError):
             approve(path)
+
+    def test_the_entry_rules_take_a_draft_with_security_pending_and_not_an_approved_one(self):
+        path = self._write(DESIGN_ES.format(security="pending", security_body=""))
+        self.assertEqual(entry_problems(load_design(path), path), [])
+        path = self._write(DESIGN_EN.replace("security: not-needed", "security: pending"))
+        self.assertEqual(len(entry_problems(load_design(path), path)), 1)
+
+    def test_not_needed_asks_for_its_reason_as_prose_on_an_approved_file_alone(self):
+        path = self._write(DESIGN_EN.replace("Not applicable: no untrusted input.", ""))
+        self.assertIn("gives no reason", entry_problems(load_design(path), path)[0])
+        path = self._write(DESIGN_EN)  # `Not applicable: ...` yields no bullets and is still a reason
+        self.assertEqual(entry_problems(load_design(path), path), [])
+        path = self._write(DESIGN_ES.format(security="not-needed", security_body=""))
+        self.assertEqual(entry_problems(load_design(path), path), [])
+
+    def test_outside_the_project_the_security_gate_opens_on_not_needed_or_done_alone(self):
+        for value in ("TBD", '""', "pending"):
+            design = load_design(self._write(DESIGN_ES.format(security=value, security_body="No aplica.")))
+            problems = design_problems(design, require_approved=False, outside=True)
+            self.assertEqual(len(problems), 1, problems)
+            if value != "pending":
+                self.assertIn("`not-needed` or `done`", problems[0])
+                self.assertEqual(design_problems(design, require_approved=False), [])  # inside, as before
+        for value in ("not-needed", "done"):
+            design = load_design(self._write(DESIGN_ES.format(security=value, security_body="No aplica.")))
+            self.assertEqual(design_problems(design, require_approved=False, outside=True), [])
 
 
 if __name__ == "__main__":

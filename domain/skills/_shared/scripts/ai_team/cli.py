@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ai_team import engram, hook  # noqa: E402
 from ai_team.debt import fix as debt_fix  # noqa: E402
-from ai_team.design import append_decisions, approve as approve_design, design_problems, load_design  # noqa: E402
+from ai_team.design import append_decisions, approve as approve_design, design_problems, entry_problems, load_design  # noqa: E402
 from ai_team.machine import LENS_KINDS, Machine, ROUTES, TICKET_KINDS, printable_word, ticket_by  # noqa: E402
 from ai_team.config import load_config  # noqa: E402
 from ai_team.calibration import DEFAULT_TIMEOUT_S, calibrate_by_running  # noqa: E402
@@ -55,6 +55,10 @@ def _task(store, task_id=None, allow_done=False):
 
 MAX_CHECK_TIMEOUT_S = 86400  # a day: a larger value overflows the time type `subprocess` converts it to
 PHASE_CARRIED_KEYS = ("baseline", "tier_word", "tier_word_after")
+APPROVAL_WAY_OUT = "way out: set `status: draft`, complete the file, and approve it after the user's yes (`ai-team design approve <path>`)"
+# constant text: its one variable is the path, between single quotes, as the last token; it carries no approval
+HAND_OVER = ("hand this to the repository's thread: Use the ai-team protocol (/ai-team) to open a large task with the design "
+             "at '%s'")
 
 
 def _sync_phases(task, plan):
@@ -105,11 +109,22 @@ def _entry_design(store, stored, typed):
         raise MachineError("design %s must be an existing regular file" % shown, 2)
     design = load_design(store.abs(stored))
     if design["status"] not in ("draft", "approved"):
-        raise MachineError("%s does not parse as a design: its frontmatter needs `status: draft` (see cards/design.md section 2)" % shown, 2)
+        raise MachineError("%s does not parse as a design: its frontmatter needs `status: draft` (see _shared/design-format.md)" % shown, 2)
     if os.path.isabs(stored) and design["security"] not in ("pending", "not-needed", "done"):
         raise MachineError("%s does not parse as a design: outside the project its frontmatter also needs `security: pending`, "
-                           "`not-needed` or `done` (see cards/design.md section 2)" % shown, 2)
+                           "`not-needed` or `done` (see _shared/design-format.md)" % shown, 2)
     return design
+
+
+def _refuse_unfit_approval(store, stored, design, typed):
+    """A file that says `approved` is recorded only when it meets every entry rule; a draft is completed after it is
+    recorded."""
+    if design["status"] != "approved":
+        return
+    problems = entry_problems(design, os.path.realpath(store.abs(stored)))
+    if problems:
+        raise MachineError("design %s says `status: approved` and is not recorded:\n  - %s\n%s"
+                           % (printable_line(typed), "\n  - ".join(printable_line(p) for p in problems), APPROVAL_WAY_OUT))
 
 
 def _real_file(store, stored):
@@ -158,6 +173,7 @@ def cmd_new(args):
         design = _design_form(store, args.design)
         if os.path.isabs(design):  # an inside path is recorded even before its file exists
             outside = _entry_design(store, design, args.design)
+            _refuse_unfit_approval(store, design, outside, args.design)
     task = store.new_task(args.slug, args.kind, design)
     print("created task %s (%s) at %s" % (task["task"], task["kind"], store.rel(store.task_path(task["task"]))))
     if outside:
@@ -183,6 +199,7 @@ def cmd_design_attach(args):
         raise MachineError("task %s is %s -- only a large task has a design" % (task["task"], task["kind"]))
     stored = _design_form(store, args.path)
     design = _entry_design(store, stored, args.path)
+    _refuse_unfit_approval(store, stored, design, args.path)
     recorded = task.get("design")
     if recorded and _real_file(store, recorded) != _real_file(store, stored):
         raise MachineError("task already has design %s -- edit that file, or fix the path by hand in the task JSON" % recorded)
@@ -193,6 +210,42 @@ def cmd_design_attach(args):
     print("design %s attached to %s (status %s, security %s)" % (task["design"], task["task"], design["status"], design["security"]))
     if os.path.isabs(stored):
         _print_carried_approval(design)
+    return 0
+
+
+def _arrival(design):
+    """What the repository's thread does with a design that passed `design check`."""
+    if design["status"] == "approved":
+        return "it travels approved: the repository's thread starts at the plan"
+    step = "runs the security pass and asks" if design["security"] == "pending" else "asks"
+    return "it travels as a draft: the repository's thread %s for the approval" % step
+
+
+def cmd_design_check(args):
+    """Answers from any directory, with or without a ledger, and writes nothing. Every line passes `printable_line`
+    but the command lines, which `_shown_command` escapes, whole and with their runs of spaces."""
+    if not os.path.isfile(args.path):
+        raise MachineError("design %s must be an existing regular file" % printable_line(args.path), 2)
+    real = os.path.realpath(args.path)
+    try:
+        design = load_design(real)
+    except MachineError as exc:
+        raise MachineError(printable_line(exc), exc.code)
+    problems = entry_problems(design, real)
+    if problems:
+        if design["status"] == "approved":
+            problems.append(APPROVAL_WAY_OUT)
+        for problem in problems:
+            print(printable_line(problem))
+        return 1
+    print(printable_line("design %s is complete (status %s, security %s, %d decisions, %d phases)"
+                         % (real, design["status"], design["security"], len(design["decisions"]), len(design["phases"]))))
+    print(printable_line(_arrival(design)))
+    print("the repository will run these Check: commands:")
+    for phase in design["phases"]:
+        for check in phase["checks"]:
+            print("  phase %d: %s" % (phase["n"], _shown_command(check)))
+    print(printable_line(HAND_OVER % real))
     return 0
 
 
@@ -298,7 +351,7 @@ def cmd_plan_generate(args):
             raise MachineError("task has no design -- `ai-team design approve <path>` records it")
         design_rel = task["design"]
         design = load_design(store.abs(design_rel))
-        problems = design_problems(design)
+        problems = design_problems(design, outside=os.path.isabs(_real_file(store, design_rel)))
         if problems:
             raise MachineError("design %s is not ready:\n  - %s" % (design_rel, "\n  - ".join(problems)))
         scope = None
@@ -549,6 +602,9 @@ def build_parser():
     p = design.add_parser("attach", help="record a draft design as the task's design (before the threat-model)")
     p.add_argument("path")
     p.set_defaults(func=cmd_design_attach)
+    p = design.add_parser("check", help="prove a design file is complete (any directory, writes nothing)")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_design_check)
     p = design.add_parser("amend", help="add a decision to the approved design mid-task (design file, plan constraints, task JSON)")
     p.add_argument("--phase", type=int, required=True)
     p.add_argument("--reason", required=True)

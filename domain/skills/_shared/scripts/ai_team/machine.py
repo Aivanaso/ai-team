@@ -292,7 +292,8 @@ class Machine:
                 missing.append("phase %d is not committed yet -- phases are delivered in order" % earlier["n"])
         if phase["attempts"] >= MAX_ATTEMPTS:
             missing.append(
-                "phase %d has used its %d attempts -- reopen the design (amend `%s`, `design approve`, `plan generate`)"
+                "phase %d has used its %d attempts -- reopen the design (set `status: draft`, amend `%s`, `design approve` on the "
+                "user's yes, `plan generate`)"
                 % (phase_n, MAX_ATTEMPTS, task.get("design") or "the design")
             )
         return missing + self._calibrated_check_conditions(task, phase_n)
