@@ -1,4 +1,6 @@
-"""The design file: what the machine reads from `.ai-team/designs/<task>.md`.
+"""The design file: what the machine reads from the path the task records -- `.ai-team/designs/<task>.md`,
+another file inside the project, or a file outside it, recorded by its absolute real path and read and
+written in place.
 
 Frontmatter (`key: value` lines between `---` fences, no YAML library needed) plus `## `
 sections whose names may be Spanish or English (machine.md → "Inputs the machine parses").
@@ -32,6 +34,10 @@ PHASE_KEY = re.compile(r"^\s*(?:[-*]\s+)?\**(Entrega|Delivers|Escenarios|Scenari
 BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(.*)$")
 BACKTICKED = re.compile(r"`([^`]+)`")
 PATH_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*")
+# a `..` segment: no file-name character continues it. `_` and `-` that only wrap it (emphasis, a dash, then maybe
+# the sentence's period) do not count; a third dot does (`...`).
+CLIMB = re.compile(r"(?<![\w.-])[_-]*\.\.(?=(?:[_-]+\.?)?(?![\w.-]))")
+MARKDOWN_ESCAPE = re.compile(r"\\(?=[^\w\s])")
 NOT_APPLICABLE = re.compile(r"^\s*(no aplica|not applicable|n/a)\b", re.IGNORECASE)
 NEW_MARK = re.compile(r"\((nueva|nuevo|new)\)", re.IGNORECASE)
 
@@ -156,6 +162,12 @@ def _prose(lines):
     return "\n".join(line for line in lines).strip()
 
 
+def _holds_climb(item):
+    """True when a surface bullet holds a `..` path segment anywhere in it, read as typed, without its backticks
+    and without its markdown escapes."""
+    return any(CLIMB.search(text) for text in (item, item.replace("`", ""), MARKDOWN_ESCAPE.sub("", item)))
+
+
 def _surface_paths(items):
     """`src/foo.php:42 — why` → {"action": "MODIFY", "path": "src/foo.php", "evidence": "src/foo.php:42"}."""
     surfaces = []
@@ -241,6 +253,7 @@ def load_design(path):
         phases = _parse_phases(sections.get("phases", []))
     except ValueError:  # int() refuses a number past the interpreter's digit limit
         raise MachineError("design file %s cannot be read: a phase header carries a number too long to convert" % path, 2)
+    surface_items = bullets(design_sub.get("surfaces", []))
     return {
         "path": path,
         "title": fields.get("title"),
@@ -253,7 +266,8 @@ def load_design(path):
         "decisions": bullets(sections.get("decisions", [])),
         "security_measures": security_items,
         "out_of_scope": bullets(sections.get("out_of_scope", [])),
-        "surfaces": _surface_paths(bullets(design_sub.get("surfaces", []))),
+        "surfaces": _surface_paths(surface_items),
+        "climbing_surfaces": [item for item in surface_items if _holds_climb(item)],
         "external_conditions": bullets(design_sub.get("external_conditions", [])),
         "phases": phases,
     }

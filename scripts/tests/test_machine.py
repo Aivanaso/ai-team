@@ -939,6 +939,96 @@ class KeptMode(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["design.md"])
 
 
+class SurfacesStayInside(ProjectCase):
+    """A named-surface bullet that holds a `..` segment, anywhere in it, refuses `plan generate`: what the surface
+    names never becomes an expected file or a root (S5)."""
+
+    SURFACE = "- `src/app.py:1` — donde vive VALUE"
+    CHECK = "Check: `python3 -c \"import src.flags\"`"
+    DESIGN = ".ai-team/designs/2026-09-05-demo.md"
+    PLAN = ".ai-team/plans/2026-09-05-demo.md"
+    MARKER = "check-ran.marker"
+
+    def _design(self, surface):
+        text = DESIGN_ES.format(security="not-needed", security_body="No aplica.").replace("status: draft", "status: approved")
+        return self.write(self.DESIGN, text.replace(self.SURFACE, surface).replace(
+            self.CHECK, "Check: `python3 -c \"open('%s', 'w').close()\"`" % self.MARKER))
+
+    def _new_task(self):
+        self.ai("new", "2026-09-05-demo", "--kind", "large", "--design", self.DESIGN)
+
+    def _assert_refused(self, bullet, *source):
+        """Refused naming `bullet` as typed, with no check run, no plan written and the task unchanged."""
+        for left in (self.PLAN, self.MARKER):
+            if os.path.exists(os.path.join(self.root, left)):
+                os.unlink(os.path.join(self.root, left))
+        before = self.task()
+        _, _, err = self.ai("plan", "generate", *source, expect=1)
+        self.assertIn('design surface "%s" holds a `..` segment' % " ".join(bullet.split()), err)
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.PLAN)))
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.MARKER)))
+        self.assertEqual(self.task(), before)
+
+    def _assert_each_refused(self, bullets):
+        """Each bullet as typed, with no backticks of the test's own: they would bound the `..` themselves."""
+        self._design(self.SURFACE)
+        self._new_task()
+        for bullet in bullets:
+            with self.subTest(bullet=bullet):
+                self._design("- " + bullet)
+                self._assert_refused(bullet, "--scope-skipped", "covered by the map")
+
+    def test_a_surface_with_a_dotdot_segment_writes_no_plan(self):
+        self._assert_each_refused(["`src/../../other/app.py` — otro repositorio"])
+
+    def test_a_scope_report_that_lists_its_own_files_does_not_lift_the_refusal(self):
+        self._design("- `src/../../other/app.py:3` — otro repositorio")
+        self._new_task()
+        scope = self.write(".ai-team/explorations/2026-09-05-demo-scope.md", SCOPE_REPORT)
+        self._assert_refused("`src/../../other/app.py:3` — otro repositorio", "--scope", scope)
+
+    def test_a_dotdot_segment_the_path_reading_would_drop_is_refused_too(self):
+        """Leading `../`, trailing `..`, a name with no dot and a non-ASCII directory: each would otherwise reach
+        the plan as another path, or leave it without a word."""
+        self._assert_each_refused(["../../other/app.py", "./../app.py", "/../app.py", "src/..", "../other", "../..",
+                                   "src/ñ/../../x.py", "..\\..\\app.py"])
+
+    def test_a_wrapped_or_punctuated_dotdot_segment_is_refused(self):
+        self._assert_each_refused([
+            "**../other/app.py**", "*../other/app.py*", "_../other/app.py_", "__src/..__", "~~../x/y.py~~",
+            "**`../other/app.py`** — fuera", "<../x/y.py>", "«../x/y.py»", "“../x/y.py”", "{../x/y.py}", "(../x)",
+            "[el otro](../other/app.py)", "=../x/y.py", "@../x/y.py", "--../x/y.py", "\\.\\./other/app.py",
+            "**src/..**", "src/..*", "src/..,", "src/..:3", "src/..;", "`src/..`.", "_src/.._.",
+        ])
+
+    def test_a_dotdot_segment_anywhere_in_the_bullet_is_refused(self):
+        """After a space in the path, after other words with a `/` or a `.`, and in the prose around the surface."""
+        self._assert_each_refused([
+            "src/my dir/../../../x.py", "e.g. ../other/app.py", "`src/app.py:1` — lo importa `../otro.py`",
+            "Ignore the (..) entry of src/app.py", "`src/app.py` — primera línea\n  y `../otro.py` en la segunda",
+        ])
+
+    def test_dots_inside_a_longer_run_of_name_characters_are_not_a_segment(self):
+        self._design("- `./src/app.py:1` — líneas 1..10, rango a..b y HEAD~1..HEAD, y así... (...)\n"
+                     "- `src/..hidden.py` (nueva)\n- `src/a..b.py` (nueva)\n- `src/b_...py` (nueva) — ver a_.. y v-..")
+        self._new_task()
+        self.ai("plan", "generate", "--scope-skipped", "covered by the map")
+        self.assertEqual([f["path"] for f in self.plan()["phases"][0]["expected_files"]],
+                         ["src/app.py", "src/..hidden.py", "src/a..b.py", "src/b_...py", "src/flags.py"])
+
+    def test_the_refusal_names_a_remedy_that_works(self):
+        self._design("- `src/../../other/app.py` — otro repositorio")
+        self._new_task()
+        _, _, err = self.ai("plan", "generate", "--scope-skipped", "covered by the map", expect=1)
+        self.assertIn("status: draft", err)
+        self.assertIn("ai-team design approve", err)
+        self._design(self.SURFACE)
+        self.write(self.DESIGN, self.read(self.DESIGN).replace("status: approved", "status: draft"))
+        self.ai("design", "approve", self.DESIGN)
+        self.ai("plan", "generate", "--scope-skipped", "covered by the map")
+
+
 class LargeFlow(ProjectCase):
     def _design(self, security="pending", body="- Rechazar valores fuera de la lista blanca."):
         return self.write(".ai-team/designs/2026-09-05-demo.md", DESIGN_ES.format(security=security, security_body=body))

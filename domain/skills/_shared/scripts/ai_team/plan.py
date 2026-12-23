@@ -174,11 +174,21 @@ def _scoped_checks(scoped, phase_n):
     return entries, questions, notes
 
 
+def _refuse_climbing_surfaces(climbing):
+    """A surface bullet with a `..` segment names a file outside the project, or one the path reading would turn
+    into another: the plan is refused before any check runs."""
+    if climbing:
+        raise MachineError("design surface \"%s\" holds a `..` segment -- write that bullet under `### Named surfaces` with the file's path from "
+                           "the project root and no `..` in it (another repository is another task), set the design to `status: draft`, "
+                           "approve it again with `ai-team design approve <path>`, then run `ai-team plan generate`" % printable_line(climbing[0]))
+
+
 def build_plan(task, design, design_rel, scope=None, scope_rel=None, scope_skipped=None, runner=None, *, config):
     """The plan object plus the lines `plan generate` prints (red-today checks, demoted checks).
     With a scope report the scout's calibrations are used; without one (`--scope-skipped`) the
     machine runs the design's checks through `runner(command, failure)`. Under strict TDD each
     phase's files gain their test mirrors (`config`); a strict project without a mirror is refused."""
+    _refuse_climbing_surfaces(design["climbing_surfaces"])
     rules = required_mirror_rules(config)
     constraints = list(design["decisions"]) + ["security: %s" % m for m in design["security_measures"]]
     phases, notes = [], []
