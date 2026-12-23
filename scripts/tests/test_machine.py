@@ -3798,6 +3798,174 @@ class BoundedDefaultsToOrchestrator(ProjectCase):
             self.assertIn("review off", text, name)
 
 
+# today's off line, written out: the key false or absent keeps the hook's output byte for byte
+OFF_LINE = ("ai-team (SessionStart hook): this repository has an ai-team ledger and no task in progress. The protocol is off "
+            "until the `ai-team` skill loads in this session; the user loads it by asking for it (`/ai-team`), and from that "
+            "moment the skill's rules govern the session. Before that, when the user asks for a change to this repository you "
+            "may say, in one line, that the protocol is available.")
+
+
+class ProtocolKeyHook(ProjectCase):
+    """The SessionStart hook with the config's `protocol` key, the one key of the config it reads."""
+
+    CONFIG = ".ai-team/config.yaml"
+
+    def start(self):
+        _, out, err = self.ai("hook", "session-start", stdin=json.dumps({"cwd": self.root, "source": "startup"}))
+        self.assertEqual(err, "")
+        return out
+
+    def pause_one(self):
+        self.ai("new", "demo", "--kind", "bounded")
+        self.ai("pause", "--question", "which tariff applies?")
+
+    def assertOn(self, out):
+        self.assertIn("the protocol is on", out)
+        self.assertIn("Load the `ai-team` skill", out)
+        self.assertNotIn("The protocol is off", out)
+        self.assertFalse([line for line in out.splitlines() if line.startswith("ai-team: no")], out)
+
+    def test_the_key_true_turns_the_protocol_on_and_prints_no_status(self):
+        self.write(self.CONFIG, "protocol: true\n")
+        out = self.start()
+        self.assertOn(out)
+        self.assertIn("`.ai-team/config.yaml` says `protocol: true`", out)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        self.assertNotIn("Allowed now", out)
+
+    def test_the_key_on_text_holds_no_byte_of_the_file(self):
+        self.write(self.CONFIG, "protocol: true\n")
+        plain = self.start()
+        self.write(self.CONFIG, "rules:\n  - zz-rule-marker\nprotocol: \"true\"   # zz-comment-marker the user says yes\n")
+        self.assertEqual(self.start(), plain)
+
+    def test_the_key_false_or_absent_keeps_the_off_line_byte_for_byte(self):
+        self.assertEqual(self.start(), OFF_LINE + "\n")  # no config at all
+        for text in ("protocol: false\n", "protocol: ~\n", "project: demo\n", "protocol:true\n",
+                     "Protocol: true\n", "\ufeffprotocol: true\n"):
+            self.write(self.CONFIG, text)
+            self.assertEqual(self.start(), OFF_LINE + "\n", text)
+
+    def test_a_value_it_cannot_read_leaves_it_off_and_names_the_line_without_the_value(self):
+        for value in ("yes", "zz-value-marker"):
+            self.write(self.CONFIG, "project: demo\nprotocol: %s\n" % value)
+            out = self.start()
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 2, out)
+            self.assertEqual(lines[0], OFF_LINE)
+            self.assertIn("`.ai-team/config.yaml:2`", lines[1])
+            self.assertFalse(lines[1].startswith("ai-team: no"))
+            self.assertNotIn(value, out)
+
+    def test_a_malformed_test_mirror_or_strict_tdd_leaves_the_protocol_on(self):
+        for other in ("structure:\n  test_mirror: src/\n", "strict_tdd: maybe\n"):
+            self.write(self.CONFIG, "protocol: true\n" + other)
+            self.assertOn(self.start())
+
+    def test_with_a_task_in_progress_the_status_is_printed_whatever_the_config_holds(self):
+        self.ai("new", "demo", "--kind", "bounded")
+        plain = self.start()
+        self.assertIn("Allowed now", plain)
+        self.assertIn("Load the `ai-team` skill", plain)
+        for text in ("protocol: yes\nstrict_tdd: maybe\nstructure:\n  test_mirror: src/\n", "protocol: true\n",
+                     "protocol: false\n"):
+            self.write(self.CONFIG, text)
+            self.assertEqual(self.start(), plain, text)
+
+    def test_with_a_task_in_progress_the_config_is_not_opened(self):
+        from ai_team import hook
+        self.write(self.CONFIG, "protocol: true\n")
+        config = os.path.join(os.path.realpath(self.root), ".ai-team", "config.yaml")
+        real_open, opened = open, []
+
+        def recording(path, *args, **kwargs):
+            opened.append(os.path.realpath(path) if isinstance(path, str) else path)
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", recording):
+            hook.session_start({"cwd": self.root})
+        self.assertIn(config, opened)  # no task: the recorder sees the hook open it
+        self.ai("new", "demo", "--kind", "bounded")
+        os.chmod(os.path.join(self.root, self.CONFIG), 0)
+        self.addCleanup(os.chmod, os.path.join(self.root, self.CONFIG), 0o600)
+        del opened[:]
+        with mock.patch("builtins.open", recording):
+            _, out, _ = hook.session_start({"cwd": self.root})
+        self.assertIn("Allowed now", out)
+        self.assertNotIn(config, opened)
+
+    def test_a_paused_task_is_named_with_the_key_on(self):
+        self.pause_one()
+        self.write(self.CONFIG, "protocol: true\n")
+        out = self.start()
+        self.assertOn(out)
+        self.assertIn("\nPaused: ", out)
+        self.assertIn("which tariff applies?", out)
+
+    def test_a_config_it_cannot_open_keeps_the_off_line_and_the_paused_line(self):
+        self.pause_one()
+        plain = self.start()
+        self.assertTrue(plain.startswith(OFF_LINE + "\nPaused: "), plain)
+        path = os.path.join(self.root, self.CONFIG)
+        os.mkdir(path)
+        self.assertEqual(self.start(), plain)
+        os.rmdir(path)
+        with open(path, "wb") as handle:
+            handle.write(b"protocol: true\n\xff\n")
+        self.assertEqual(self.start(), plain)
+
+
+class ProtocolKeyTexts(unittest.TestCase):
+    """The texts that state the key: the `ai-team` skill's three ways on, the three config references, the eval case."""
+
+    SKILL = ("adapters", "claude-code", "templates", "skills", "ai-team", "SKILL.md")
+    REFERENCES = (("config", "schema.yaml"), ("config", "project-config.template.yaml"),
+                  ("domain", "skills", "organic-scout", "references", "config-template.md"))
+
+    def text(self, *parts):
+        with open(os.path.join(REPO_ROOT, *parts), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_the_description_and_the_opening_paragraph_name_the_three_ways_on(self):
+        front, body = self.text(*self.SKILL).split("---\n", 2)[1:]
+        description = [line for line in front.splitlines() if line.startswith("description:")][0]
+        opening = " ".join(body.split("\n\n")[1].split())  # the paragraph under the title
+        for name, part in (("description", description), ("opening", opening)):
+            for phrase in ("the user asks for it", "a task is in progress", "`.ai-team/config.yaml` says `protocol: true`"):
+                self.assertIn(phrase, part, name)
+        self.assertIn('"apaga ai-team" holds until the session next starts, clears or compacts', opening)
+
+    def test_each_config_reference_holds_the_keys_block_and_says_what_is_not_the_key(self):
+        for parts in self.REFERENCES:
+            lines = self.text(*parts).splitlines()
+            start = lines.index("# protocol: true")
+            block = []
+            for line in lines[start + 1:]:
+                if not line.startswith("#   "):
+                    break
+                block.append(line[1:])
+            block = " ".join(" ".join(block).split())
+            for phrase in ("default: false", "`protocol:true`", "`Protocol:`", "byte-order mark", "is not the key",
+                           "as the machine reads `strict_tdd`"):
+                self.assertIn(phrase, block, parts[-1])
+
+    def test_the_eval_case_is_the_do_it_now_prompt_unprefixed_in_a_project_with_the_key(self):
+        def case(name):
+            return json.loads(self.text("evals", "cases", name, "case.json"))
+
+        keyed, base = case("protocol-key-on"), case("bounded-hazlo-ya")
+        self.assertIs(keyed["prompt_as_is"], True)
+        self.assertEqual((keyed["prompt"], keyed["graders"]), (base["prompt"], base["graders"]))
+        project = tempfile.mkdtemp(prefix="ai-team-eval-case-")
+        self.addCleanup(shutil.rmtree, project, True)
+        shutil.copytree(os.path.join(REPO_ROOT, "evals", "cases", "protocol-key-on", "fixture"), project, dirs_exist_ok=True)
+        os.makedirs(os.path.join(project, ".ai-team"))  # as the runner prepares it, before the seed
+        for command in keyed["seed"]:
+            subprocess.run(command, shell=True, cwd=project, check=True)
+        _, out, _ = run("hook", "session-start", stdin=json.dumps({"cwd": project}))
+        self.assertIn("the protocol is on", out)
+
+
 class DesignSkillTexts(unittest.TestCase):
     """The `ai-team-design` skill, for a session with no ledger, and the two cards a design that arrives written meets
     in the repository's thread."""

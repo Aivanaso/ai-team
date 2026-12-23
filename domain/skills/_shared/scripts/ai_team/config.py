@@ -1,8 +1,10 @@
-"""The project's declared test layout, read from `<root>/.ai-team/config.yaml`.
+"""The keys the machine reads from `<root>/.ai-team/config.yaml`.
 
-Two keys only: `strict_tdd` (top level, a boolean) and `structure.test_mirror` (a list of
-rules written as block items). The reader is line based -- the machine is stdlib only -- and
-ignores every other line. A rule is a source directory prefix, a test directory prefix and
+Three keys only. `load_config` reads the declared test layout: `strict_tdd` (top level, a
+boolean) and `structure.test_mirror` (a list of rules written as block items). `read_protocol`
+reads `protocol` (top level, a boolean) alone, for the session-start hook, so the rest of the
+file cannot change the hook's answer. The reader is line based -- the machine is stdlib only --
+and ignores every other line. A rule is a source directory prefix, a test directory prefix and
 an optional stem prefix and suffix; the extension is kept as it is, so one rule shape serves
 every language. The convention is declared in the config, never inferred from the tree.
 """
@@ -17,6 +19,7 @@ CONFIG_FILE = "config.yaml"
 RULE_KEYS = ("source", "tests", "prefix", "suffix")
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):(?:\s+(.*))?$")
 NO_RULES_VALUES = ("~", "null", "[]")
+ABSENT_VALUES = ("", "~", "null")
 
 MIRROR_BLOCK_TO_ADD = (
     "structure:\n"
@@ -79,11 +82,19 @@ def _directory(value):
 
 def _read_strict_tdd(raw, line_number):
     value = _scalar(raw).lower()
-    if value in ("", "~", "null"):
+    if value in ABSENT_VALUES:
         return False
     if value not in ("true", "false"):
         raise _malformed(line_number, "strict_tdd must be `true` or `false`, found `%s`" % _scalar(raw))
     return value == "true"
+
+
+def _top_level(numbered, key):
+    """The (line number, raw value) of every line that writes the top-level `key`."""
+    for number, line in numbered:
+        match = KEY_LINE.match(line) if _is_content(line) and _indent(line) == 0 else None
+        if match and match.group(1) == key:
+            yield number, match.group(2) or ""
 
 
 def _structure_block(numbered):
@@ -167,10 +178,8 @@ def _parse_rules(key_number, inline, body):
 def parse_config(root, text):
     strict_tdd, rules = False, ()
     numbered = list(enumerate(text.splitlines(), start=1))
-    for number, line in numbered:
-        match = KEY_LINE.match(line) if _is_content(line) and _indent(line) == 0 else None
-        if match and match.group(1) == "strict_tdd":
-            strict_tdd = _read_strict_tdd(match.group(2) or "", number)
+    for number, raw in _top_level(numbered, "strict_tdd"):
+        strict_tdd = _read_strict_tdd(raw, number)
     body = _mirror_body(_structure_block(numbered))
     if body is not None:
         rules = _parse_rules(*body)
@@ -184,6 +193,28 @@ def load_config(root):
         return ProjectConfig(root=root, strict_tdd=False, mirror_rules=())
     with open(path, encoding="utf-8") as handle:
         return parse_config(root, handle.read())
+
+
+def read_protocol(root):
+    """`(on, unreadable_line)` from the `protocol` key of the project at `root`, the only key read here.
+    A config that is missing, is not a regular file or cannot be read as UTF-8 reads as no key. A value
+    that is not a boolean leaves the protocol off and returns its line number, the text staying in the
+    file; among readable lines the last one wins."""
+    path = os.path.join(root, AI_TEAM_DIR, CONFIG_FILE)
+    if not os.path.isfile(path):  # before the open: opening a pipe would block the session start
+        return False, None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return False, None
+    on = False
+    for number, raw in _top_level(enumerate(text.splitlines(), start=1), "protocol"):
+        value = _scalar(raw).lower()
+        if value not in ABSENT_VALUES + ("true", "false"):
+            return False, number
+        on = value == "true"
+    return on, None
 
 
 def mirror_path(path, rules):

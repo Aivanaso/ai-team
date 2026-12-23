@@ -6,7 +6,7 @@
 # domain/skills/organic-scout/references/config-template.md — organic-scout
 # writes only a subset of it verbatim on first bootstrap (project / stack /
 # conventions / structure / architecture / commit_strategy; see the next
-# entry below). The remaining keys in that template (strict_tdd,
+# entry below). The remaining keys in that template (protocol, strict_tdd,
 # test_commands, review_gates, model_overrides, rules, retro) are optional and
 # safe-absent: added by hand, or accepted via the orchestrator's Config
 # Refresh Check. This file is the flat schema reference layered on top:
@@ -41,6 +41,17 @@
 #   defaults. Read by the orchestrator (_shared/cards/delegate.md ->
 #   "Model Routing" -> "Project Override"). Worker names: organic-implementer
 #   | organic-reviewer | organic-security | organic-scout | organic-retro.
+
+# protocol: true
+#   Optional, safe-absent default: false. A top-level boolean: with true, a session opened in this
+#   repository starts with the ai-team protocol on. The SessionStart hook (Claude Code) reads this
+#   key alone and, with no task in progress, names the `ai-team` skill; with a task in progress the
+#   protocol is on whatever the key holds. The key turns the protocol on and nothing else: approvals
+#   and the user's words still come from the user. `true` or `false`; `~`, `null` or an empty value
+#   read as absent; any other value leaves the protocol off and the hook names its line. The key is
+#   `protocol:` at the start of its line, followed by a space or the end of the line. A line written
+#   otherwise (`protocol:true`, `Protocol:`, a byte-order mark before it) is not the key: the hook
+#   prints nothing about it and the protocol stays off, as the machine reads `strict_tdd`.
 
 # strict_tdd: true | false
 #   Read by the orchestrator before delegating organic-implementer

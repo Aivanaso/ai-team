@@ -1,6 +1,7 @@
 """The project's declared test layout: `strict_tdd` and `structure.test_mirror` read from
 `.ai-team/config.yaml`, and the path rewrite one mirror rule performs. The convention is
-declared, never inferred: no key, no rules; a malformed block names its line."""
+declared, never inferred: no key, no rules; a malformed block names its line. The `protocol`
+key is read alone, for the session-start hook, and its reader raises on no file."""
 
 import os
 import shutil
@@ -8,7 +9,7 @@ import tempfile
 import unittest
 
 import helpers  # noqa: F401  (puts the machine on sys.path)
-from ai_team.config import MirrorRule, load_config, mirror_path
+from ai_team.config import MirrorRule, load_config, mirror_path, read_protocol
 from ai_team.store import MachineError
 
 PHP_RULE = MirrorRule(source="src/", tests="tests/Unit/", prefix="", suffix="Test")
@@ -136,6 +137,67 @@ class ReadsARootSource(ConfigCase):
             config = self.config("structure:\n  test_mirror:\n    - source: %s\n      tests: tests/\n      prefix: test_\n" % source)
             self.assertEqual(config.mirror_rules, (MirrorRule(source="", tests="tests/", prefix="test_", suffix=""),), source)
             self.assertEqual(mirror_path("a/b.py", config.mirror_rules), "tests/a/test_b.py")
+
+
+class ReadsTheProtocolKey(ConfigCase):
+    """`read_protocol` answers `(on, unreadable_line)` from the one top-level `protocol` key."""
+
+    def protocol(self, text):
+        with open(os.path.join(self.root, ".ai-team", "config.yaml"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return read_protocol(self.root)
+
+    def test_true_turns_it_on_with_a_comment_quotes_or_another_case(self):
+        for text in ("protocol: true\n", "protocol: true   # this repository\n", 'protocol: "true"\n',
+                     "protocol: True\n", "project: x\nprotocol:\ttrue\n"):
+            self.assertEqual(self.protocol(text), (True, None), text)
+
+    def test_false_null_empty_nested_commented_and_absent_are_off_with_no_line(self):
+        for text in ("protocol: false\n", "protocol: ~\n", "protocol: null\n", "protocol:\n", "protocol:   # unset\n",
+                     "project: x\n", "", "# protocol: true\n", "other:\n  protocol: true\n", "\tprotocol: true\n"):
+            self.assertEqual(self.protocol(text), (False, None), text)
+
+    def test_a_line_the_key_pattern_does_not_match_is_not_the_key(self):
+        for text in ("protocol:true\n", "protocol:yes\n", "Protocol: true\n", "PROTOCOL: yes\n",
+                     "\ufeffprotocol: true\n", "protocol : true\n"):
+            self.assertEqual(self.protocol(text), (False, None), text)
+
+    def test_any_other_value_is_off_and_names_its_line(self):
+        for value in ("yes", "on", "1", "true-ish", "true#x", '"true', "[true]"):
+            self.assertEqual(self.protocol("project: x\nprotocol: %s\n" % value), (False, 2), value)
+
+    def test_the_last_line_wins_and_an_unreadable_line_keeps_it_off(self):
+        self.assertEqual(self.protocol("protocol: true\nprotocol: false\n"), (False, None))
+        self.assertEqual(self.protocol("protocol: false\nprotocol: true\n"), (True, None))
+        self.assertEqual(self.protocol("protocol: maybe\nprotocol: true\n"), (False, 1))
+        self.assertEqual(self.protocol("protocol: true\nprotocol: maybe\n"), (False, 2))
+
+    def test_the_other_keys_of_the_file_are_not_read(self):
+        text = "strict_tdd: maybe\nprotocol: true\nstructure:\n  test_mirror: src/\n"
+        self.assertEqual(self.protocol(text), (True, None))
+        with self.assertRaises(MachineError):
+            load_config(self.root)
+
+    def test_a_config_that_is_missing_a_directory_a_pipe_or_not_utf_8_is_off(self):
+        path = os.path.join(self.root, ".ai-team", "config.yaml")
+        self.assertEqual(read_protocol(self.root), (False, None))
+        os.mkdir(path)
+        self.assertEqual(read_protocol(self.root), (False, None))
+        os.rmdir(path)
+        os.mkfifo(path)  # opening it would block: it is refused as not a regular file
+        self.assertEqual(read_protocol(self.root), (False, None))
+        os.remove(path)
+        with open(path, "wb") as handle:
+            handle.write(b"protocol: true\n\xff\xfe\n")
+        self.assertEqual(read_protocol(self.root), (False, None))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root opens a file of mode 000")
+    def test_a_config_that_cannot_be_opened_is_off(self):
+        path = os.path.join(self.root, ".ai-team", "config.yaml")
+        self.assertEqual(self.protocol("protocol: true\n"), (True, None))
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        self.assertEqual(read_protocol(self.root), (False, None))
 
 
 class RewritesAPathThroughOneRule(unittest.TestCase):

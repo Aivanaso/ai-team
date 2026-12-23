@@ -7,7 +7,8 @@ orchestrator keeps only the decisions that need judgment.
 ## How It Works
 
 The protocol is off until you ask for it (`/ai-team` in Claude Code); a session that never
-asks carries none of it. Once on, the orchestrator (your AI coding tool's main conversation) classifies each request aloud,
+asks carries none of it, with two exceptions that turn it on for you: a task in progress, and a
+repository whose `.ai-team/config.yaml` says `protocol: true`. Once on, the orchestrator (your AI coding tool's main conversation) classifies each request aloud,
 writes the design **with** you when the change is large, and delegates each phase of a
 generated plan to a sub-agent; on a bounded change it implements the phase itself, under a
 ticket the machine records, and the user's "delega" moves a task to the sub-agent. What must always happen is not asked of the model — it is
@@ -29,7 +30,7 @@ each phase: implementer (attempt 1..6) → tier from the diff → reviewer [+ se
 | Piece | What it owns |
 |---|---|
 | `ai-team` machine (`domain/skills/_shared/scripts/ai-team`, Python stdlib) | one JSON per task under `.ai-team/tasks/`; tickets for every launch; attempts per phase; plan generation; receipt validation; the commit gate; the balance |
-| two hooks (Claude Code) | `PreToolUse` on `Agent`: an `organic-*` launch without a ticket is denied with the exact command to run; `SessionStart`: with a task in progress, `ai-team status` lands in the session's context and names the `ai-team` skill; with a ledger and no task, one line says the protocol is off and how to turn it on |
+| two hooks (Claude Code) | `PreToolUse` on `Agent`: an `organic-*` launch without a ticket is denied with the exact command to run; `SessionStart`: with a task in progress, `ai-team status` lands in the session's context and names the `ai-team` skill; with a ledger and no task, one line says the protocol is on and names the skill when the config says `protocol: true`, and otherwise that it is off and how to turn it on |
 | nine cards (`domain/skills/_shared/cards/`) | the orchestrator's judgment, one short card per moment: classify · design · plan · delegate · implement · ingest · review · commit · close |
 | five skills (`domain/skills/organic-*/`) | scout (bootstrap · map · scope), implementer, reviewer, security (threat-model · code-audit), retro |
 

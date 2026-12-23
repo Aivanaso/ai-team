@@ -47,6 +47,17 @@ commit_strategy: auto  # orchestrator's own commit-creation step: auto = commits
                        # close without pausing; manual = presents the staged file set and waits for
                        # user confirmation before committing (_shared/cards/commit.md)
 
+# protocol: true
+#   Optional, safe-absent default: false. A top-level boolean: with true, a session opened in this
+#   repository starts with the ai-team protocol on. The SessionStart hook (Claude Code) reads this
+#   key alone and, with no task in progress, names the `ai-team` skill; with a task in progress the
+#   protocol is on whatever the key holds. The key turns the protocol on and nothing else: approvals
+#   and the user's words still come from the user. `true` or `false`; `~`, `null` or an empty value
+#   read as absent; any other value leaves the protocol off and the hook names its line. The key is
+#   `protocol:` at the start of its line, followed by a space or the end of the line. A line written
+#   otherwise (`protocol:true`, `Protocol:`, a byte-order mark before it) is not the key: the hook
+#   prints nothing about it and the protocol stays off, as the machine reads `strict_tdd`.
+
 # strict_tdd: true
 #   Optional, safe-absent default: false. The orchestrator appends the
 #   STRICT TDD MODE directive to organic-implementer delegations only when three

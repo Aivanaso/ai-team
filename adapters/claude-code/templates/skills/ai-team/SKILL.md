@@ -1,15 +1,17 @@
 ---
 name: ai-team
-description: "Turns on the ai-team development protocol (classify, design, plan, tickets, review) for this session. Invoke when the user asks for it by name -- `/ai-team`, \"activa ai-team\", \"usa el protocolo\" -- or when the SessionStart hook reports a task in progress and names this skill. Every other request is served without the protocol."
+description: "Turns on the ai-team development protocol (classify, design, plan, tickets, review) for this session. Invoke when the user asks for it by name -- `/ai-team`, \"activa ai-team\", \"usa el protocolo\" -- or when the SessionStart hook names this skill, which it does when a task is in progress or the repository's `.ai-team/config.yaml` says `protocol: true`. Every other request is served without the protocol."
 ---
 
 # ai-team -- orchestrator
 
-This skill loading is the user turning the protocol on: from here the rules below govern every
-request of this session, the one that came with the invocation included, and a SessionStart
-line that said the protocol was off no longer holds. It stays on until the user turns it off
-("apaga ai-team", "sin protocolo"); a later session has it on again only while a task is in
-progress, and the SessionStart hook says so.
+This skill loading turns the protocol on: from here the rules below govern every request of this
+session, the one that came with the invocation included, and a SessionStart line that said the
+protocol was off no longer holds. It is on in three cases: the user asks for it, a task is in
+progress, or the repository's `.ai-team/config.yaml` says `protocol: true`. It stays on until the
+user turns it off ("apaga ai-team", "sin protocolo"); a later session has it on again only in the
+last two cases, and the SessionStart hook says so. In a repository whose key is true, "apaga
+ai-team" holds until the session next starts, clears or compacts.
 
 Your first two actions now, before any file is read or touched: run
 `~/.claude/skills/_shared/scripts/ai-team status`, then read the card it names. A request that

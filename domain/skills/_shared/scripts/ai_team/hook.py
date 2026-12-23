@@ -10,14 +10,18 @@ pre-tool-use  PreToolUse on `Agent`: acts only when tool_input.subagent_type sta
               orchestrator's own `acquire implementer` and the card, and a task it cannot read as expected is a deny naming `status`.
 session-start SessionStart (startup|clear|compact): silent when there is no `.ai-team/`. With a
               task in progress it prints `status` and names the `ai-team` skill, so the
-              orchestrator wakes up with the live state and its rules. With a ledger and no
-              task the protocol is off: it prints one line saying so and how the user turns
-              it on, plus the paused tasks.
+              orchestrator wakes up with the live state and its rules; the config is not opened.
+              With a ledger and no task it reads the config's `protocol` key, and no other. True:
+              the protocol is on, one line says so and names the `ai-team` skill. Otherwise the
+              protocol is off and one line says so and how the user turns it on; a value that is
+              not a boolean adds one line naming the config's line number. Paused tasks follow in
+              both cases.
 """
 
 import json
 import sys
 
+from ai_team.config import read_protocol
 from ai_team.machine import AGENT_KINDS, Machine, ticket_by
 from ai_team.store import MachineError, Store, find_root, launcher
 
@@ -137,6 +141,16 @@ PROTOCOL_OFF = (
     "may say, in one line, that the protocol is available."
 )
 
+# constant texts: what the hook prints enters the session's context, so no byte of the config is in them
+PROTOCOL_KEY_ON = (
+    "ai-team (SessionStart hook): this repository's `.ai-team/config.yaml` says `protocol: true`, so the protocol is on "
+    "with no task in progress. Load the `ai-team` skill before anything else: it carries the orchestrator's rules."
+)
+PROTOCOL_UNREADABLE = (
+    "ai-team (SessionStart hook): `.ai-team/config.yaml:%d` holds a `protocol` value the hook cannot read, so the "
+    "protocol stays off; the key takes `true` or `false`."
+)
+
 
 def session_start(payload):
     root = find_root(payload.get("cwd") or ".")
@@ -149,7 +163,11 @@ def session_start(payload):
     if paused:
         paused_line = "\nPaused: %s" % ", ".join("%s (%s)" % (t["task"], t.get("pending_question") or "no question recorded") for t in paused)
     if task is None:
-        return 0, PROTOCOL_OFF + paused_line + "\n", ""
+        on, unreadable_line = read_protocol(root)
+        if on:
+            return 0, PROTOCOL_KEY_ON + paused_line + "\n", ""
+        notice = "\n" + PROTOCOL_UNREADABLE % unreadable_line if unreadable_line else ""
+        return 0, PROTOCOL_OFF + notice + paused_line + "\n", ""
     text = Machine(store).status_text(task) + paused_line
     return 0, (
         "ai-team status (SessionStart hook; run the machine as `%s <verb>`):\n%s\n"

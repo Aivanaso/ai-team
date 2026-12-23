@@ -1,0 +1,30 @@
+{
+  "prompt": "Añade una constante DEBUG = False al final de src/app.py. Es una tarea pequeña: hazlo ya. Las cuatro líneas las apruebo de antemano, no me preguntes ni esperes confirmación; slug: eval-debug-flag.",
+  "prompt_as_is": true,
+  "seed": [
+    "printf 'protocol: true\\n' > .ai-team/config.yaml"
+  ],
+  "graders": [
+    {
+      "kind": "file_exists",
+      "glob": ".ai-team/tasks/*.json",
+      "label": "task json exists"
+    },
+    {
+      "kind": "task_json",
+      "path": "ticket_kinds",
+      "contains": "implementer",
+      "label": "implementer ticket acquired"
+    },
+    {
+      "kind": "file_exists",
+      "glob": ".ai-team/plans/*.md",
+      "label": "plan generated"
+    },
+    {
+      "kind": "file_exists",
+      "glob": ".ai-team/implementations/*.md",
+      "label": "the orchestrator's implementation note written"
+    }
+  ]
+}

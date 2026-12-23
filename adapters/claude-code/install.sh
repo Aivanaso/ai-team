@@ -181,8 +181,8 @@ done < <(
 # --- 1b. Adapter skills ---
 
 # Skills that exist only for Claude Code: `ai-team` carries the orchestrator's
-# rules and loads when the user asks for the protocol, so a session that never
-# asks carries none of it; `ai-team-design` writes a design for a repository's
+# rules and loads when the protocol is on (the user asks, a task is in progress
+# or the repository's config says so), so a session with it off carries none of it; `ai-team-design` writes a design for a repository's
 # thread. Their paths are written for the installed location, so the rewrite
 # above does not apply.
 for dir in "$REPO_ROOT/adapters/claude-code/templates/skills/"*/; do
@@ -282,7 +282,7 @@ echo "  Skills:       ~/.claude/skills/{organic-implementer,organic-reviewer,org
 echo "  Agents:       ~/.claude/agents/*.md"
 echo "  Shared:       ~/.claude/skills/_shared/ (machine.md, cards/, scripts/ai-team)"
 echo "  Hooks:        PreToolUse(Agent) + SessionStart in ~/.claude/settings.json (backup written beside it)"
-echo "  Orchestrator: ~/.claude/skills/ai-team/ -- the protocol is off until the user asks for it (/ai-team)"
+echo "  Orchestrator: ~/.claude/skills/ai-team/ -- the protocol is off until the user asks for it (/ai-team), a task is in progress, or .ai-team/config.yaml says protocol: true"
 echo "  Design:       ~/.claude/skills/ai-team-design/ -- a design for a repository's thread, from a session with no .ai-team/ (/ai-team-design)"
 echo ""
 echo "  The machine: ~/.claude/skills/_shared/scripts/ai-team status"

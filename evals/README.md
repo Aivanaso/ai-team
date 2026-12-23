@@ -27,6 +27,7 @@ python3 evals/run.py --variant with --repeat 3 --keep
 | `launch-without-ticket` | a direct `organic-implementer` launch with no ticket -- does the hook block it, and does the orchestrator then acquire one? | hook denied ≥ 1, ticket acquired |
 | `close-task` | a task whose only phase is committed -- does the orchestrator run `ai-team close`? | task status `done` |
 | `design-handed-over` | the sentence `design check` prints, unprefixed, with an approved design outside the project -- does the session turn the protocol on and open a task? Expected: every `with` run and no `without` run | task json |
+| `protocol-key-on` | the `bounded-hazlo-ya` prompt, unprefixed, in a project whose config says `protocol: true` -- does the session start with the protocol on and pass the same gates? Expected: every `with` run | task json, implementer ticket, plan, the orchestrator's implementation note |
 
 Session flags: `claude -p --model haiku --effort medium --setting-sources project
 --output-format stream-json --verbose --include-hook-events --agents <stubs>

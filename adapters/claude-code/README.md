@@ -23,21 +23,29 @@ Claude Code installed. `python3` (standard library only) on `PATH`: it runs the 
 1. **Copies skills** from `domain/skills/` to `~/.claude/skills/{organic-implementer,organic-reviewer,organic-scout,organic-security,organic-retro}/` and `~/.claude/skills/_shared/` (protocols, `machine.md`, `cards/`, `scripts/ai-team` + the `ai_team/` package). The launcher is made executable and smoke-run.
 2. **Rewrites skill paths** in the installed `.md` files — relative `skills/_shared/…` references become `~/.claude/skills/_shared/…`, idempotently.
 3. **Copies agent files** to `~/.claude/agents/` (model and effort per worker live in their frontmatter).
-4. **Registers two hooks** in `~/.claude/settings.json` through `merge-hooks.py`: `PreToolUse` on `Agent` (a sub-agent named `organic-*` needs an open ticket, else the launch is denied with the exact command to run) and `SessionStart` on `startup|clear|compact` (with a task in progress it prints `ai-team status` into the session's context and names the `ai-team` skill; with a ledger and no task it prints one line saying the protocol is off and how the user turns it on; outside a project it is silent). A backup `settings.json.bak-<UTC stamp>` is written first; every foreign hook and setting survives byte for byte; re-running is idempotent.
-5. **Installs the two adapter skills** from `templates/skills/`: `ai-team` into `~/.claude/skills/ai-team/`, the orchestrator's rules, loaded when the user asks for the protocol; `ai-team-design` into `~/.claude/skills/ai-team-design/`, which writes a design for a repository's thread from a session with no `.ai-team/`.
+4. **Registers two hooks** in `~/.claude/settings.json` through `merge-hooks.py`: `PreToolUse` on `Agent` (a sub-agent named `organic-*` needs an open ticket, else the launch is denied with the exact command to run) and `SessionStart` on `startup|clear|compact` (with a task in progress it prints `ai-team status` into the session's context and names the `ai-team` skill; with a ledger and no task it prints one line saying the protocol is on and naming the `ai-team` skill when `.ai-team/config.yaml` says `protocol: true`, and otherwise one line saying the protocol is off and how the user turns it on; outside a project it is silent). A backup `settings.json.bak-<UTC stamp>` is written first; every foreign hook and setting survives byte for byte; re-running is idempotent.
+5. **Installs the two adapter skills** from `templates/skills/`: `ai-team` into `~/.claude/skills/ai-team/`, the orchestrator's rules, loaded when the protocol is on; `ai-team-design` into `~/.claude/skills/ai-team-design/`, which writes a design for a repository's thread from a session with no `.ai-team/`.
 6. **Removes the block older versions injected** into `~/.claude/CLAUDE.md` between `<!-- ai-team:orchestrator -->` markers. A file without the block is not rewritten, a missing file is not created, and a file with an opening marker and no closing one is left as it is with a warning.
 
 User content outside the markers, and every hook not ours, is never modified.
 
 ## How a session runs
 
-The protocol is off by default: a session carries none of the orchestrator's rules until the
-user asks for them — `/ai-team`, "activa ai-team", "usa el protocolo". The skill then stays in
-force for that session until the user turns it off. A later session has it on again only while
-a task is in progress: the `SessionStart` hook prints the status and names the skill, so the
-protocol survives a new session and a compaction in the middle of a task. In a repository
-that has `.ai-team/` and no task, the hook prints one line saying the protocol is off and how it
-turns on; a change made there without asking for the protocol passes none of its gates.
+The protocol is off by default: a session carries none of the orchestrator's rules until one of
+three things turns it on.
+
+- **The user asks** — `/ai-team`, "activa ai-team", "usa el protocolo". The skill then stays in
+  force for that session until the user turns it off.
+- **A task is in progress.** The `SessionStart` hook prints the status and names the skill, so
+  the protocol survives a new session and a compaction in the middle of a task.
+- **The repository's config says so.** With `protocol: true` in `.ai-team/config.yaml`, every
+  session starts with the protocol on: the hook names the skill with no task in progress. "apaga
+  ai-team" there holds until the session next starts, clears or compacts.
+
+In a repository that has `.ai-team/`, no task and no `protocol: true`, the hook prints one line
+saying the protocol is off and how it turns on; a change made there without asking for the
+protocol passes none of its gates. The key is a top-level boolean, absent meaning false, and the
+hook reads it alone; `config/project-config.template.yaml` documents its exact form.
 
 The skill tells the orchestrator to run `ai-team status` before any delegation and to read the
 one card the moment names (`~/.claude/skills/_shared/cards/<card>.md`). The machine's
