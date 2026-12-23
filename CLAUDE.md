@@ -42,7 +42,8 @@ the gate on purpose once it is green and watch the test go red again.
 |---|---|
 | `domain/skills/_shared/machine.md` | the machine's verbs, ticket conditions, task JSON, calibration and tree fingerprint |
 | `domain/skills/_shared/cards/` | the orchestrator's cards, one per moment |
-| `adapters/claude-code/templates/skills/ai-team/` | the orchestrator's rules as a skill: the protocol is off until the user asks for it |
+| `adapters/claude-code/templates/skills/ai-team/` | the orchestrator's rules as a skill: the protocol is off until the user asks for it, a task is in progress, or the repository's `.ai-team/config.yaml` says `protocol: true` |
+| `adapters/claude-code/templates/skills/ai-team-design/` | writes a design for a repository's thread, from a session with no `.ai-team/` |
 | `domain/skills/_shared/scripts/ai_team/` | the machine (Python, stdlib only) |
 | `scripts/tests/` | its unittest suites |
 | `retros/` | retros, design notes and the watchlist; local notes, gitignored, the source of every change in this repo |
